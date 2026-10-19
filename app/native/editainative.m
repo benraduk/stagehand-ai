@@ -1,0 +1,349 @@
+#import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreImage/CoreImage.h>
+#import <ImageIO/ImageIO.h>
+#import <CoreVideo/CoreVideo.h>
+#include <math.h>
+#include "editainative.h"
+
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
+static char *dup_str(NSString *s) { return strdup(s.UTF8String ?: ""); }
+static char *dup_json(id obj) {
+    NSData *d = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+    return dup_str([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]);
+}
+static NSString *err_json(NSString *m) { return [NSString stringWithFormat:@"{\"error\":%@}", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@[m] options:0 error:nil] encoding:NSUTF8StringEncoding]]; }
+
+void ea_free(void *p) { free(p); }
+
+// AppKit keeps re-inserting AutoFill into any menu titled "Edit"; remove it whenever a menu opens.
+static void strip_autofill(void) {
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        if (![top.title isEqualToString:@"Edit"]) continue;
+        NSMenu *m = top.submenu;
+        for (NSInteger i = (NSInteger)m.numberOfItems - 1; i >= 0; i--) {
+            NSString *t = [m itemAtIndex:i].title;
+            if ([t isEqualToString:@"AutoFill"] || [t hasPrefix:@"Start Dictation"] || [t hasPrefix:@"Emoji"]) [m removeItemAtIndex:i];
+        }
+        while (m.numberOfItems > 0 && [m itemAtIndex:m.numberOfItems - 1].isSeparatorItem) [m removeItemAtIndex:m.numberOfItems - 1];
+    }
+}
+
+void ea_trim_edit_menu(void) {
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:nil usingBlock:^(NSNotification *n) { strip_autofill(); }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { strip_autofill(); }];
+    dispatch_async(dispatch_get_main_queue(), ^{ strip_autofill(); });
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setBool:YES forKey:@"NSDisabledDictationMenuItem"];
+    [d setBool:YES forKey:@"NSDisabledCharacterPaletteMenuItem"];
+    [d setBool:NO forKey:@"NSAutoFillHeuristicControllerEnabled"];
+}
+
+static NSMutableDictionary<NSString *, AVURLAsset *> *asset_cache(void) {
+    static NSMutableDictionary *c; static dispatch_once_t once;
+    dispatch_once(&once, ^{ c = [NSMutableDictionary dictionary]; });
+    return c;
+}
+
+static AVURLAsset *open_asset(const char *path) {
+    NSString *p = [NSString stringWithUTF8String:path];
+    NSMutableDictionary *c = asset_cache();
+    @synchronized (c) {
+        AVURLAsset *a = c[p];
+        if (!a) {
+            a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:p] options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+            c[p] = a;
+        }
+        return a;
+    }
+}
+
+char *ea_probe(const char *path) {
+    @autoreleasepool {
+        AVURLAsset *a = open_asset(path);
+        AVAssetTrack *v = [[a tracksWithMediaType:AVMediaTypeVideo] firstObject];
+        if (!v) return dup_str(err_json(@"no video track in this file"));
+        CGSize sz = CGRectApplyAffineTransform(CGRectMake(0, 0, v.naturalSize.width, v.naturalSize.height), v.preferredTransform).size;
+        double dur = CMTimeGetSeconds(a.duration);
+        BOOL audio = [a tracksWithMediaType:AVMediaTypeAudio].count > 0;
+        return dup_json(@{@"durationMs": @((long long)llround(dur * 1000)), @"width": @((int)fabs(sz.width)), @"height": @((int)fabs(sz.height)),
+                          @"fps": @(v.nominalFrameRate), @"hasAudio": @(audio)});
+    }
+}
+
+float *ea_decode_audio(const char *path, size_t *n_samples, ea_progress cb, void *ud, char **err) {
+    @autoreleasepool {
+        *n_samples = 0;
+        AVURLAsset *a = open_asset(path);
+        AVAssetTrack *t = [[a tracksWithMediaType:AVMediaTypeAudio] firstObject];
+        if (!t) { *err = dup_str(@"this file has no audio track"); return NULL; }
+        NSError *e = nil;
+        AVAssetReader *r = [[AVAssetReader alloc] initWithAsset:a error:&e];
+        if (!r) { *err = dup_str(e.localizedDescription ?: @"cannot read file"); return NULL; }
+        NSDictionary *set = @{AVFormatIDKey: @(kAudioFormatLinearPCM), AVSampleRateKey: @16000, AVNumberOfChannelsKey: @1,
+                              AVLinearPCMBitDepthKey: @32, AVLinearPCMIsFloatKey: @YES, AVLinearPCMIsBigEndianKey: @NO,
+                              AVLinearPCMIsNonInterleaved: @NO};
+        AVAssetReaderTrackOutput *o = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:t outputSettings:set];
+        o.alwaysCopiesSampleData = NO;
+        [r addOutput:o];
+        if (![r startReading]) { *err = dup_str(r.error.localizedDescription ?: @"cannot decode audio"); return NULL; }
+        double dur = CMTimeGetSeconds(a.duration);
+        size_t cap = (size_t)(MAX(dur, 1.0) * 16000.0) + 64000, len = 0;
+        float *buf = malloc(cap * sizeof(float));
+        CMSampleBufferRef sb;
+        int tick = 0;
+        while ((sb = [o copyNextSampleBuffer])) {
+            CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
+            size_t bytes = CMBlockBufferGetDataLength(bb);
+            size_t n = bytes / sizeof(float);
+            if (len + n > cap) { cap = (len + n) * 3 / 2; buf = realloc(buf, cap * sizeof(float)); }
+            CMBlockBufferCopyDataBytes(bb, 0, bytes, buf + len);
+            len += n;
+            if (++tick % 64 == 0 && cb && dur > 0) {
+                if (cb(MIN(100.0, len / 16000.0 / dur * 100.0), ud)) { CFRelease(sb); [r cancelReading]; free(buf); *err = dup_str(@"cancelled"); return NULL; }
+            }
+            CFRelease(sb);
+        }
+        if (r.status == AVAssetReaderStatusFailed) { free(buf); *err = dup_str(r.error.localizedDescription ?: @"audio decode failed"); return NULL; }
+        *n_samples = len;
+        return buf;
+    }
+}
+
+// ---------------------------------------------------------------- thumbnails
+
+char *ea_thumbs(const char *path, int step_ms, int out_h, const char *out_dir, ea_progress cb, void *ud) {
+    @autoreleasepool {
+        AVURLAsset *a = open_asset(path);
+        double dur_ms = CMTimeGetSeconds(a.duration) * 1000.0;
+        NSString *dir = [NSString stringWithUTF8String:out_dir];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        AVAssetImageGenerator *g = [[AVAssetImageGenerator alloc] initWithAsset:a];
+        g.appliesPreferredTrackTransform = YES;
+        // keyframes are good enough for a filmstrip and far faster than exact frames
+        g.requestedTimeToleranceBefore = CMTimeMakeWithSeconds(step_ms / 2000.0, 600);
+        g.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(step_ms / 2000.0, 600);
+        int side = (int)ceil(out_h * 16.0 / 9.0);
+        g.maximumSize = CGSizeMake(side, side);
+        long n = (long)(dur_ms / step_ms) + 1;
+        NSMutableArray *times = [NSMutableArray arrayWithCapacity:n];
+        for (long i = 0; i < n; i++) [times addObject:[NSValue valueWithCMTime:CMTimeMakeWithSeconds(MIN(i * (double)step_ms, MAX(dur_ms - 100, 0)) / 1000.0, 600)]];
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block long finished = 0;
+        __block BOOL cancelled = NO;
+        __block NSString *firstErr = nil;
+        [g generateCGImagesAsynchronouslyForTimes:times completionHandler:^(CMTime req, CGImageRef img, CMTime actual, AVAssetImageGeneratorResult result, NSError *err) {
+            long idx = llround(CMTimeGetSeconds(req) * 1000.0 / step_ms);
+            if (result == AVAssetImageGeneratorSucceeded && img) {
+                NSURL *u = [NSURL fileURLWithPath:[dir stringByAppendingFormat:@"/%ld.jpg", idx]];
+                CGImageDestinationRef d = CGImageDestinationCreateWithURL((__bridge CFURLRef)u, CFSTR("public.jpeg"), 1, NULL);
+                if (d) {
+                    CGImageDestinationAddImage(d, img, (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality: @0.78});
+                    CGImageDestinationFinalize(d);
+                    CFRelease(d);
+                }
+            } else if (result == AVAssetImageGeneratorFailed && !firstErr) {
+                firstErr = err.localizedDescription;
+            }
+            long f;
+            @synchronized (times) { f = ++finished; }
+            if (cb && f % 8 == 0) { if (cb(MIN(100.0, f * 100.0 / n), ud)) { cancelled = YES; [g cancelAllCGImageGeneration]; } }
+            if (f >= n || result == AVAssetImageGeneratorCancelled) dispatch_semaphore_signal(done);
+        }];
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (cancelled) return dup_str(@"cancelled");
+        return NULL;
+    }
+}
+
+// ---------------------------------------------------------------- the composition
+
+static CMTime ms_time(double ms) { return CMTimeMake((int64_t)llround(ms), 1000); }
+
+// Builds one composition out of every camera plus the sound, with a video instruction per shot that
+// shows only that shot's camera, fitted into the output frame. Used by both the player and the exporter,
+// so what you see is what you export.
+static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, AVMutableVideoComposition **outVC) {
+    NSArray *angles = plan[@"angles"], *video = plan[@"video"], *audio = plan[@"audio"];
+    double RW = [plan[@"width"] doubleValue], RH = [plan[@"height"] doubleValue];
+    if (angles.count == 0 || video.count == 0 || RW < 2 || RH < 2) return @"nothing to play";
+    AVMutableComposition *comp = [AVMutableComposition composition];
+    NSMutableDictionary<NSNumber *, AVMutableCompositionTrack *> *vtracks = [NSMutableDictionary dictionary];
+    NSMutableArray *instructions = [NSMutableArray array];
+    for (NSDictionary *s in video) {
+        int ai = [s[@"angle"] intValue];
+        if (ai < 0 || ai >= (int)angles.count) continue;
+        AVURLAsset *asset = open_asset([angles[ai][@"path"] UTF8String]);
+        AVAssetTrack *src = [[asset tracksWithMediaType:AVMediaTypeVideo] firstObject];
+        if (!src) return [NSString stringWithFormat:@"camera %d cannot be read (moved or deleted?)", ai + 1];
+        AVMutableCompositionTrack *ct = vtracks[@(ai)];
+        if (!ct) { ct = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid]; vtracks[@(ai)] = ct; }
+        double out = [s[@"out"] doubleValue], srcMs = [s[@"src"] doubleValue], len = [s[@"len"] doubleValue];
+        NSError *e = nil;
+        if (![ct insertTimeRange:CMTimeRangeMake(ms_time(srcMs), ms_time(len)) ofTrack:src atTime:ms_time(out) error:&e])
+            return e.localizedDescription ?: @"could not place a shot";
+
+        CGSize nat = src.naturalSize;
+        CGAffineTransform t = src.preferredTransform;
+        CGRect b = CGRectApplyAffineTransform(CGRectMake(0, 0, nat.width, nat.height), t);
+        double sc = MIN(RW / b.size.width, RH / b.size.height);
+        CGAffineTransform f = CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(-b.origin.x, -b.origin.y));
+        f = CGAffineTransformConcat(f, CGAffineTransformMakeScale(sc, sc));
+        f = CGAffineTransformConcat(f, CGAffineTransformMakeTranslation((RW - b.size.width * sc) / 2.0, (RH - b.size.height * sc) / 2.0));
+        AVMutableVideoCompositionLayerInstruction *li = [AVMutableVideoCompositionLayerInstruction videoCompositionLayerInstructionWithAssetTrack:ct];
+        [li setTransform:f atTime:ms_time(out)];
+        AVMutableVideoCompositionInstruction *ins = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
+        ins.timeRange = CMTimeRangeMake(ms_time(out), ms_time(len));
+        ins.layerInstructions = @[li];
+        ins.backgroundColor = [NSColor blackColor].CGColor;
+        [instructions addObject:ins];
+    }
+    AVMutableCompositionTrack *at = nil;
+    for (NSDictionary *s in audio) {
+        int ai = [s[@"angle"] intValue];
+        if (ai < 0 || ai >= (int)angles.count) continue;
+        AVAssetTrack *src = [[open_asset([angles[ai][@"path"] UTF8String]) tracksWithMediaType:AVMediaTypeAudio] firstObject];
+        if (!src) continue;
+        if (!at) at = [comp addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
+        [at insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil];
+    }
+    AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
+    vc.instructions = instructions;
+    vc.renderSize = CGSizeMake(RW, RH);
+    int fps = MAX(1, [plan[@"fps"] intValue]);
+    vc.frameDuration = CMTimeMake(1, fps);
+    *outComp = comp;
+    *outVC = vc;
+    return nil;
+}
+
+static NSDictionary *parse_plan(const char *json) {
+    NSData *d = [[NSString stringWithUTF8String:json] dataUsingEncoding:NSUTF8StringEncoding];
+    return d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+}
+
+// ---------------------------------------------------------------- export
+
+char *ea_export(const char *plan_c, const char *out_c, const char *codec_c, ea_progress cb, void *ud) {
+    @autoreleasepool {
+        NSDictionary *plan = parse_plan(plan_c);
+        if (!plan) return dup_str(@"bad export job");
+        AVMutableComposition *comp = nil; AVMutableVideoComposition *vc = nil;
+        NSString *err = build_comp(plan, &comp, &vc);
+        if (err) return dup_str(err);
+        BOOL hevc = strcmp(codec_c, "hevc") == 0;
+        NSString *preset = hevc ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality;
+        if (![[AVAssetExportSession exportPresetsCompatibleWithAsset:comp] containsObject:preset]) preset = AVAssetExportPresetHighestQuality;
+        AVAssetExportSession *ex = [[AVAssetExportSession alloc] initWithAsset:comp presetName:preset];
+        if (!ex) return dup_str(@"could not create an export session");
+        NSURL *outURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:out_c]];
+        [[NSFileManager defaultManager] removeItemAtURL:outURL error:nil];
+        ex.outputURL = outURL;
+        ex.outputFileType = AVFileTypeMPEG4;
+        ex.videoComposition = vc;
+        ex.shouldOptimizeForNetworkUse = YES;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [ex exportAsynchronouslyWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
+        BOOL cancelled = NO;
+        while (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC)) != 0) {
+            if (cb && cb(ex.progress * 100.0, ud) && !cancelled) { cancelled = YES; [ex cancelExport]; }
+        }
+        if (ex.status == AVAssetExportSessionStatusCompleted) { if (cb) cb(100.0, ud); return NULL; }
+        [[NSFileManager defaultManager] removeItemAtURL:outURL error:nil];
+        if (cancelled || ex.status == AVAssetExportSessionStatusCancelled) return dup_str(@"cancelled");
+        return dup_str(ex.error.localizedDescription ?: @"export failed");
+    }
+}
+
+// ---------------------------------------------------------------- player
+
+@interface EAPlayer : NSObject
+@property (nonatomic) AVPlayer *player;
+@property (nonatomic) AVPlayerItem *item;
+@property (nonatomic) AVPlayerItemVideoOutput *out;
+@property (nonatomic) CIContext *ci;
+@property (nonatomic) CVPixelBufferRef last;
+@property (nonatomic) BOOL stale;
+@end
+
+@implementation EAPlayer
+- (void)dealloc { if (_last) CFRelease(_last); }
+@end
+
+void *ea_player_new(void) {
+    @autoreleasepool {
+        EAPlayer *p = [EAPlayer new];
+        p.player = [AVPlayer new];
+        p.player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+        p.player.automaticallyWaitsToMinimizeStalling = NO;
+        p.ci = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @NO}];
+        p.stale = YES;
+        return (void *)CFBridgingRetain(p);
+    }
+}
+void ea_player_free(void *h) { if (h) { EAPlayer *p = (EAPlayer *)CFBridgingRelease(h); [p.player pause]; } }
+
+char *ea_player_set_plan(void *h, const char *plan_c, double seek_ms) {
+    @autoreleasepool {
+        EAPlayer *p = (__bridge EAPlayer *)h;
+        NSDictionary *plan = parse_plan(plan_c);
+        if (!plan) return dup_str(@"bad plan");
+        AVMutableComposition *comp = nil; AVMutableVideoComposition *vc = nil;
+        NSString *err = build_comp(plan, &comp, &vc);
+        if (err) return dup_str(err);
+        BOOL playing = p.player.rate != 0;
+        AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:comp];
+        item.videoComposition = vc;
+        AVPlayerItemVideoOutput *out = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)}];
+        [item addOutput:out];
+        p.item = item;
+        p.out = out;
+        p.stale = YES;
+        [p.player replaceCurrentItemWithPlayerItem:item];
+        [p.player seekToTime:ms_time(seek_ms) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+        if (playing) [p.player play];
+        return NULL;
+    }
+}
+
+int ea_player_status(void *h) {
+    EAPlayer *p = (__bridge EAPlayer *)h;
+    if (!p.item) return 0;
+    switch (p.item.status) { case AVPlayerItemStatusReadyToPlay: return 1; case AVPlayerItemStatusFailed: return -1; default: return 0; }
+}
+void ea_player_play(void *h) { [((__bridge EAPlayer *)h).player play]; }
+void ea_player_pause(void *h) { [((__bridge EAPlayer *)h).player pause]; }
+int ea_player_playing(void *h) { return ((__bridge EAPlayer *)h).player.rate != 0; }
+void ea_player_seek(void *h, double ms) {
+    EAPlayer *p = (__bridge EAPlayer *)h;
+    p.stale = YES;
+    [p.player seekToTime:ms_time(ms) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+}
+double ea_player_time(void *h) {
+    EAPlayer *p = (__bridge EAPlayer *)h;
+    double s = CMTimeGetSeconds(p.player.currentTime);
+    return isfinite(s) ? s * 1000.0 : 0;
+}
+
+int ea_player_frame(void *h, int ow, int oh, unsigned char *rgba, int force) {
+    @autoreleasepool {
+        EAPlayer *p = (__bridge EAPlayer *)h;
+        if (!p.out) return 0;
+        BOOL playing = p.player.rate != 0;
+        CMTime t = playing ? [p.out itemTimeForHostTime:CACurrentMediaTime()] : p.player.currentTime;
+        BOOL fresh = NO;
+        if ([p.out hasNewPixelBufferForItemTime:t]) {
+            CVPixelBufferRef pb = [p.out copyPixelBufferForItemTime:t itemTimeForDisplay:NULL];
+            if (pb) { if (p.last) CFRelease(p.last); p.last = pb; fresh = YES; p.stale = NO; }
+        }
+        if (!p.last || (p.stale && !fresh) || (!fresh && !force)) return 0;
+        CIImage *img = [CIImage imageWithCVPixelBuffer:p.last];
+        CGRect ext = img.extent;
+        img = [img imageByApplyingTransform:CGAffineTransformMakeScale(ow / ext.size.width, oh / ext.size.height)];
+        static CGColorSpaceRef cs; static dispatch_once_t once;
+        dispatch_once(&once, ^{ cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
+        [p.ci render:img toBitmap:rgba rowBytes:ow * 4 bounds:CGRectMake(0, 0, ow, oh) format:kCIFormatRGBA8 colorSpace:cs];
+        return 1;
+    }
+}

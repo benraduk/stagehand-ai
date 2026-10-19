@@ -1,0 +1,292 @@
+//! The home screen: drop the camera files, pick a transcription model, reopen a project.
+
+use eframe::egui::{self, epaint, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Ui};
+
+use crate::app::{App, Modal};
+use crate::theme::*;
+use editai_core::project::letter;
+
+pub fn rounded_path(rect: Rect, rad: f32) -> Vec<Pos2> {
+    let mut pts = Vec::new();
+    let corners = [
+        (pos2(rect.right() - rad, rect.top() + rad), -90.0f32),
+        (pos2(rect.right() - rad, rect.bottom() - rad), 0.0),
+        (pos2(rect.left() + rad, rect.bottom() - rad), 90.0),
+        (pos2(rect.left() + rad, rect.top() + rad), 180.0),
+    ];
+    for (c, start) in corners {
+        for i in 0..=8 {
+            let a = (start + i as f32 * 90.0 / 8.0).to_radians();
+            pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
+        }
+    }
+    pts.push(pts[0]);
+    pts
+}
+
+pub fn dashed_rounded(ui: &Ui, rect: Rect, rad: f32, stroke: Stroke) {
+    let pts = rounded_path(rect, rad);
+    for s in Shape::dashed_line(&pts, stroke, 6.0, 5.0) {
+        ui.painter().add(s);
+    }
+}
+
+pub fn ellipsize(ui: &Ui, s: &str, f: egui::FontId, max_w: f32) -> String {
+    if text_w(ui, s, f.clone()) <= max_w {
+        return s.to_string();
+    }
+    let mut out: String = s.to_string();
+    while !out.is_empty() && text_w(ui, &format!("{out}…"), f.clone()) > max_w {
+        out.pop();
+    }
+    format!("{out}…")
+}
+
+pub fn fmt_long(ms: f64) -> String {
+    let s = (ms / 1000.0).floor() as u64;
+    let h = s / 3600;
+    if h > 0 {
+        format!("{h}:{:02}:{:02}", (s / 60) % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+fn file_name(p: &str) -> String {
+    std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+impl App {
+    pub fn home_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, full: Rect) {
+        // soft glow at the top
+        let glow = hex(0x2a2018);
+        let mut mesh = epaint::Mesh::default();
+        let h = full.height() * 0.55;
+        let r = Rect::from_min_size(full.min, vec2(full.width(), h));
+        mesh.colored_vertex(r.left_top(), glow);
+        mesh.colored_vertex(r.right_top(), glow);
+        mesh.colored_vertex(r.right_bottom(), BG);
+        mesh.colored_vertex(r.left_bottom(), BG);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(Shape::mesh(mesh));
+
+        // the whole top strip drags the window
+        let drag = ui.interact(Rect::from_min_size(full.min, vec2(full.width(), 40.0)), Id::new("home_drag"), Sense::click_and_drag());
+        if drag.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+
+        let wrap_w = (full.width() - 64.0).min(860.0);
+        let left = full.center().x - wrap_w / 2.0;
+        let scroll_rect = Rect::from_min_max(pos2(full.left(), full.top() + 40.0), full.max);
+        let mut open: Option<std::path::PathBuf> = None;
+        let mut delete: Option<(String, String)> = None;
+        let mut picked: Vec<String> = Vec::new();
+        let mut start = false;
+        let mut unstage: Option<usize> = None;
+
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+            let top0 = ui.cursor().min.y;
+            let mut y = top0 + 24.0;
+
+            // brand
+            let icon = Rect::from_min_size(pos2(left, y), vec2(64.0, 64.0));
+            self.icons_app_icon(ui, icon);
+            label(ui, pos2(left + 80.0, y + 22.0), Align2::LEFT_CENTER, "EditAI", bold(26.0), TEXT);
+            label(ui, pos2(left + 80.0, y + 48.0), Align2::LEFT_CENTER, "Every camera in, one cut out. Edit with Claude.", font(14.0), MUTED);
+            y += 64.0 + 30.0;
+
+            // drop zone
+            let staged = self.home.staged.clone();
+            let zone_h = if staged.is_empty() { 196.0 } else { 120.0 };
+            let zone = Rect::from_min_size(pos2(left, y), vec2(wrap_w, zone_h));
+            let over = self.home.drag_over;
+            fill(ui, zone, 16, if over { alpha(ACCENT, 0.12) } else { alpha(PANEL, 0.6) });
+            dashed_rounded(ui, zone, 16.0, Stroke::new(1.5, if over { ACCENT2 } else { LINE2 }));
+            let cx = zone.center().x;
+            let ty = if staged.is_empty() { zone.top() + 44.0 } else { zone.top() + 28.0 };
+            self.icons.paint(ui, "film", Rect::from_center_size(pos2(cx, ty), vec2(32.0, 32.0)), TEXT);
+            let title = if staged.is_empty() { "Drop your camera files here" } else { "Drop more cameras" };
+            label(ui, pos2(cx, ty + 38.0), Align2::CENTER_CENTER, title, bold(16.0), TEXT);
+            if staged.is_empty() {
+                label(ui, pos2(cx, ty + 62.0), Align2::CENTER_CENTER, "One MP4 or MOV per camera. They get lined up by their sound.", font(13.0), MUTED);
+            }
+            let btn_w = text_w(ui, "Choose videos…", bold(13.0)) + 30.0;
+            let btn = Rect::from_center_size(pos2(cx, zone.bottom() - if staged.is_empty() { 48.0 } else { 26.0 }), vec2(btn_w, 34.0));
+            if primary(ui, Id::new("choose"), btn, "Choose videos…", None, "").clicked() {
+                if let Some(ps) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "m4v"]).pick_files() {
+                    picked = ps.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                }
+            }
+            y += zone_h + 14.0;
+
+            // the cameras chosen so far
+            if !staged.is_empty() {
+                for (i, f) in staged.iter().enumerate() {
+                    let row = Rect::from_min_size(pos2(left, y), vec2(wrap_w, 40.0));
+                    fill(ui, row, 10, PANEL);
+                    border(ui, row, 10, LINE);
+                    let badge = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(24.0, 24.0));
+                    fill(ui, badge, 7, alpha(angle_color(i), 0.22));
+                    border(ui, badge, 7, angle_color(i));
+                    label(ui, badge.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), angle_color(i));
+                    let name = ellipsize(ui, &file_name(f), font(13.0), wrap_w - 120.0);
+                    label(ui, pos2(row.left() + 48.0, row.center().y), Align2::LEFT_CENTER, &name, font(13.0), TEXT);
+                    let x = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(26.0, 26.0));
+                    let xr = ui.interact(x, Id::new(("unstage", i)), Sense::click());
+                    if xr.hovered() {
+                        fill(ui, x, 6, RAISE);
+                    }
+                    self.icons.paint(ui, "x", Rect::from_center_size(x.center(), vec2(16.0, 16.0)), if xr.hovered() { TEXT } else { MUTED });
+                    if xr.clicked() {
+                        unstage = Some(i);
+                    }
+                    y += 46.0;
+                }
+                y += 4.0;
+                let n = staged.len();
+                let label_txt = if n == 1 { "Start with 1 camera".to_string() } else { format!("Line up {n} cameras") };
+                let bw = text_w(ui, &label_txt, bold(13.0)) + 44.0;
+                let b = Rect::from_min_size(pos2(left, y), vec2(bw, 38.0));
+                if primary(ui, Id::new("start"), b, &label_txt, Some(&self.icons), "sync").clicked() {
+                    start = true;
+                }
+                y += 38.0 + 18.0;
+            }
+
+            // transcription
+            label(ui, pos2(left + 2.0, y + 14.0), Align2::LEFT_CENTER, "Transcript", font(13.0), MUTED);
+            let lw = text_w(ui, "Transcript", font(13.0)) + 12.0;
+            if toggle(ui, Id::new("tr_toggle"), pos2(left + 2.0 + lw, y + 4.0), self.home.transcribe) {
+                self.home.transcribe = !self.home.transcribe;
+            }
+            let mx = left + 2.0 + lw + 36.0 + 12.0;
+            if self.home.transcribe {
+                let m = &self.home.models[self.home.model_idx];
+                let txt = format!("{} · {} · {}", m.label, m.id, if m.present { "ready".to_string() } else { format!("{} MB download", m.mb) });
+                let sel = Rect::from_min_size(pos2(mx, y), vec2(300.0, 29.0));
+                let resp = ui.interact(sel, Id::new("model_sel"), Sense::click());
+                fill(ui, sel, 7, PANEL2);
+                border(ui, sel, 7, if resp.hovered() { LINE2 } else { LINE });
+                label(ui, pos2(sel.left() + 10.0, sel.center().y), Align2::LEFT_CENTER, &txt, font(13.0), TEXT);
+                self.icons.paint(ui, "chev_down", Rect::from_center_size(pos2(sel.right() - 14.0, sel.center().y), vec2(11.0, 11.0)), MUTED);
+                if resp.clicked() {
+                    self.home.model_open = !self.home.model_open;
+                }
+                let hint = "Lets Claude read the show. Runs on this Mac.";
+                label(ui, pos2(sel.right() + 14.0, y + 14.0), Align2::LEFT_CENTER, hint, font(13.0), MUTED);
+                if self.home.model_open {
+                    let menu = Rect::from_min_size(pos2(sel.left(), sel.bottom() + 4.0), vec2(sel.width(), 6.0 + 30.0 * self.home.models.len() as f32));
+                    egui::Area::new(Id::new("model_menu")).order(egui::Order::Foreground).fixed_pos(menu.min).show(ctx, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(menu.size(), Sense::hover());
+                        fill(ui, rect, 10, RAISE);
+                        border(ui, rect, 10, LINE2);
+                        for (i, m) in self.home.models.iter().enumerate() {
+                            let row = Rect::from_min_size(pos2(rect.left() + 3.0, rect.top() + 3.0 + i as f32 * 30.0), vec2(rect.width() - 6.0, 30.0));
+                            let r = ui.interact(row, Id::new(("model_row", i)), Sense::click());
+                            if r.hovered() || i == self.home.model_idx {
+                                fill(ui, row, 6, if r.hovered() { PANEL2 } else { PANEL });
+                            }
+                            let t = format!("{} · {} · {}", m.label, m.id, if m.present { "ready".to_string() } else { format!("{} MB download", m.mb) });
+                            label(ui, pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, &t, font(13.0), TEXT);
+                            if r.clicked() {
+                                self.home.model_idx = i;
+                                self.home.model_open = false;
+                            }
+                        }
+                    });
+                    if ctx.input(|i| i.pointer.any_click()) && !ctx.input(|i| i.pointer.hover_pos().map_or(false, |p| menu.contains(p) || sel.contains(p))) {
+                        self.home.model_open = false;
+                    }
+                }
+            } else {
+                label(ui, pos2(mx, y + 14.0), Align2::LEFT_CENTER, "Off: Auto-cut still works, but Claude will have no transcript.", font(13.0), MUTED);
+            }
+            y += 29.0 + 34.0;
+
+            // projects
+            section_title(ui, pos2(left, y), "Projects");
+            y += 14.0 + 12.0;
+            if self.home.projects.is_empty() {
+                label(ui, pos2(left + 2.0, y + 8.0), Align2::LEFT_CENTER, "Nothing yet. Drop your camera files above to start.", font(13.0), MUTED);
+                y += 24.0;
+            } else {
+                let min_w = 260.0;
+                let cols = (((wrap_w + 12.0) / (min_w + 12.0)).floor() as usize).max(1);
+                let cw = (wrap_w - 12.0 * (cols as f32 - 1.0)) / cols as f32;
+                let mut row_h = 0.0;
+                for (i, p) in self.home.projects.iter().enumerate() {
+                    let (col, row) = (i % cols, i / cols);
+                    let extra = (!p.transcribed) as i32 + (p.missing > 0) as i32;
+                    let h = 14.0 + 20.0 + 18.0 + extra as f32 * 18.0 + 14.0;
+                    row_h = f32::max(row_h, h);
+                    let rect = Rect::from_min_size(pos2(left + col as f32 * (cw + 12.0), y + row as f32 * (row_h + 12.0)), vec2(cw, h));
+                    let resp = ui.interact(rect, Id::new(("proj", i)), Sense::click());
+                    fill(ui, rect, 12, if resp.hovered() { PANEL2 } else { PANEL });
+                    border(ui, rect, 12, if resp.hovered() { ACCENT } else { LINE });
+                    let tw = rect.width() - 50.0;
+                    let title = ellipsize(ui, &p.title, bold(14.0), tw);
+                    label(ui, pos2(rect.left() + 16.0, rect.top() + 24.0), Align2::LEFT_CENTER, &title, bold(14.0), TEXT);
+                    let sub = format!("{} camera{} · {} · {} shot{}", p.angles, if p.angles == 1 { "" } else { "s" }, fmt_long(p.duration_ms as f64), p.shots, if p.shots == 1 { "" } else { "s" });
+                    label(ui, pos2(rect.left() + 16.0, rect.top() + 46.0), Align2::LEFT_CENTER, &sub, font(12.0), MUTED);
+                    let mut yy = rect.top() + 64.0;
+                    if !p.transcribed {
+                        label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, "No transcript", font(12.0), hex(0xe6a24d));
+                        yy += 18.0;
+                    }
+                    if p.missing > 0 {
+                        label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, "A camera file moved", font(12.0), hex(0xe6a24d));
+                    }
+                    let over = ui.rect_contains_pointer(rect);
+                    let x = Rect::from_min_size(pos2(rect.right() - 32.0, rect.top() + 8.0), vec2(24.0, 24.0));
+                    let xr = ui.interact(x, Id::new(("proj_x", i)), Sense::click());
+                    if over && xr.hovered() {
+                        fill(ui, x, 6, RAISE);
+                    }
+                    if over {
+                        self.icons.paint(ui, "x", Rect::from_center_size(x.center(), vec2(16.0, 16.0)), if xr.hovered() { hex(0xff8a80) } else { MUTED });
+                    }
+                    if xr.clicked() {
+                        delete = Some((p.dir.clone(), p.title.clone()));
+                    } else if resp.clicked() {
+                        open = Some(p.dir.clone().into());
+                    }
+                }
+                let rows = (self.home.projects.len() + cols - 1) / cols;
+                y += rows as f32 * (row_h + 12.0);
+            }
+            ui.allocate_rect(Rect::from_min_max(pos2(left, top0), pos2(left + wrap_w, y + 60.0)), Sense::hover());
+        });
+
+        for p in picked {
+            if !self.home.staged.contains(&p) {
+                self.home.staged.push(p);
+            }
+        }
+        if let Some(i) = unstage {
+            self.home.staged.remove(i);
+        }
+        if start {
+            let files = self.home.staged.clone();
+            self.start_import(ctx, files);
+        }
+        if let Some(dir) = open {
+            self.open_project(ctx, dir);
+        }
+        if let Some((dir, title)) = delete {
+            self.modal = Modal::ConfirmDelete { dir, title };
+        }
+        if self.home.drag_over {
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("drop_overlay")));
+            p.rect_stroke(full.shrink(14.0), egui::CornerRadius::same(18), Stroke::new(2.0, ACCENT2), egui::StrokeKind::Inside);
+        }
+    }
+
+    pub fn icons_app_icon(&self, ui: &Ui, rect: Rect) {
+        if let Some(t) = &self.app_icon {
+            ui.painter().image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+    }
+}

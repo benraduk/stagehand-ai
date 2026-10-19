@@ -1,0 +1,585 @@
+//! The project model: camera angles lined up on one timeline, and the shots (the edit) cut from them.
+//!
+//! Everything is expressed in *timeline time*: milliseconds on the shared clock the cameras were
+//! lined up on. An angle's file starts at `offset_ms` on that clock. A [`Seg`] says "from `start_ms`
+//! to `end_ms` show this angle"; the edit is the list of segments played back to back, so a gap
+//! between two segments is a section that was cut out (a ripple delete).
+
+use serde::{Deserialize, Serialize};
+
+pub const MIN_SEG_MS: u64 = 120;
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn new_id(prefix: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(now_ms());
+    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+    format!("{prefix}{:010x}", h.finish() & 0xff_ffff_ffff)
+}
+
+/// A file-system safe slug for folder and file names.
+pub fn slug(s: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let t = out.trim_matches('-').to_string();
+    let t: String = t.chars().take(60).collect();
+    if t.is_empty() { "edit".into() } else { t }
+}
+
+/// `A`, `B`, ... `Z`, `AA`.
+pub fn letter(i: usize) -> String {
+    let mut n = i;
+    let mut s = String::new();
+    loop {
+        s.insert(0, (b'A' + (n % 26) as u8) as char);
+        if n < 26 {
+            break;
+        }
+        n = n / 26 - 1;
+    }
+    s
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Angle {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub has_audio: bool,
+    /// Where this file's first frame sits on the shared timeline.
+    pub offset_ms: i64,
+    /// How sure the audio match was (0 = not synced, higher = surer; ~9+ is a clear match).
+    pub sync_score: f32,
+    /// The offset was set by hand, so re-syncing leaves it alone.
+    pub sync_manual: bool,
+    /// What this angle shows ("wide", "host close-up"): shown to Claude.
+    #[serde(default)]
+    pub note: String,
+}
+
+impl Angle {
+    /// Timeline range this file covers.
+    pub fn span(&self) -> (u64, u64) {
+        let s = self.offset_ms.max(0) as u64;
+        (s, (self.offset_ms + self.duration_ms as i64).max(0) as u64)
+    }
+    pub fn covers(&self, t: u64) -> bool {
+        let (s, e) = self.span();
+        t >= s && t < e
+    }
+    /// Time inside the file for a timeline time.
+    pub fn src_ms(&self, t: u64) -> u64 {
+        (t as i64 - self.offset_ms).max(0) as u64
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Seg {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub angle: usize,
+}
+
+impl Seg {
+    pub fn len(&self) -> u64 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ExportSettings {
+    pub dir: String,
+    /// "source", "2160", "1080" or "720" (height in pixels)
+    pub size: String,
+    /// "h264" or "hevc"
+    pub codec: String,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self { dir: String::new(), size: "1080".into(), codec: "h264".into() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    pub created_ms: u64,
+    pub angles: Vec<Angle>,
+    /// Which angle's microphone is the sound of the edit.
+    pub audio: usize,
+    pub segs: Vec<Seg>,
+    pub transcribed: bool,
+    pub model: String,
+    pub export: ExportSettings,
+    /// Last Claude edit (`suggestions.json` rev) that was applied, so each is applied once.
+    pub applied_rev: u32,
+}
+
+/// One piece of the final video or audio: play `len_ms` of angle `angle` starting at `src_ms` in its
+/// file, at `out_ms` in the output. `t_ms` is the same moment on the timeline.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct PlanSeg {
+    pub out_ms: u64,
+    pub t_ms: u64,
+    pub src_ms: u64,
+    pub len_ms: u64,
+    pub angle: usize,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Plan {
+    pub video: Vec<PlanSeg>,
+    pub audio: Vec<PlanSeg>,
+    pub out_len: u64,
+}
+
+impl Plan {
+    /// Timeline time at an output time.
+    pub fn out_to_t(&self, out: u64) -> u64 {
+        for s in self.video.iter().rev() {
+            if out >= s.out_ms {
+                return s.t_ms + (out - s.out_ms).min(s.len_ms);
+            }
+        }
+        self.video.first().map_or(0, |s| s.t_ms)
+    }
+    /// Output time at a timeline time. Inside a removed gap this is where playback resumes.
+    pub fn t_to_out(&self, t: u64) -> u64 {
+        for s in &self.video {
+            if t < s.t_ms {
+                return s.out_ms;
+            }
+            if t < s.t_ms + s.len_ms {
+                return s.out_ms + (t - s.t_ms);
+            }
+        }
+        self.out_len
+    }
+}
+
+impl Project {
+    /// End of the last angle on the timeline.
+    pub fn timeline_len(&self) -> u64 {
+        self.angles.iter().map(|a| a.span().1).max().unwrap_or(0)
+    }
+
+    pub fn out_len(&self) -> u64 {
+        self.segs.iter().map(Seg::len).sum()
+    }
+
+    /// Everything some angle covers, as sorted, merged ranges.
+    pub fn union_coverage(&self) -> Vec<(u64, u64)> {
+        let mut r: Vec<(u64, u64)> = self.angles.iter().map(Angle::span).filter(|s| s.1 > s.0).collect();
+        r.sort();
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        for (s, e) in r {
+            match out.last_mut() {
+                Some(l) if s <= l.1 => l.1 = l.1.max(e),
+                _ => out.push((s, e)),
+            }
+        }
+        out
+    }
+
+    /// Make the edit valid: sorted, non-overlapping, inside what the cameras recorded, no slivers,
+    /// angle indices in range.
+    pub fn normalize(&mut self) {
+        let n = self.angles.len();
+        if self.audio >= n {
+            self.audio = 0;
+        }
+        let cover = self.union_coverage();
+        let mut segs = std::mem::take(&mut self.segs);
+        segs.retain(|s| s.angle < n);
+        segs.sort_by_key(|s| (s.start_ms, s.end_ms));
+        let mut out: Vec<Seg> = Vec::new();
+        for s in segs {
+            for &(cs, ce) in &cover {
+                let (a, b) = (s.start_ms.max(cs), s.end_ms.min(ce));
+                let a = out.last().map_or(a, |l| a.max(l.end_ms));
+                if b > a && b - a >= MIN_SEG_MS {
+                    out.push(Seg { start_ms: a, end_ms: b, angle: s.angle });
+                }
+            }
+        }
+        self.segs = out;
+    }
+
+    /// One shot over the whole timeline on angle `angle`.
+    pub fn reset_edit(&mut self, angle: usize) {
+        self.segs = self.union_coverage().into_iter().map(|(s, e)| Seg { start_ms: s, end_ms: e, angle }).collect();
+        self.normalize();
+    }
+
+    /// Shift every angle so the earliest one starts at 0. Returns how far the timeline moved
+    /// (things stored in timeline time, like the transcript, must move by the same amount).
+    pub fn rebase(&mut self) -> i64 {
+        let min = self.angles.iter().map(|a| a.offset_ms).min().unwrap_or(0);
+        if min != 0 {
+            for a in &mut self.angles {
+                a.offset_ms -= min;
+            }
+            for s in &mut self.segs {
+                s.start_ms = (s.start_ms as i64 - min).max(0) as u64;
+                s.end_ms = (s.end_ms as i64 - min).max(0) as u64;
+            }
+        }
+        -min
+    }
+
+    /// Index of the segment containing timeline time `t`.
+    pub fn seg_at(&self, t: u64) -> Option<usize> {
+        self.segs.iter().position(|s| t >= s.start_ms && t < s.end_ms)
+    }
+
+    /// Which angle is on screen at `t` (the one before it, when `t` is in a gap).
+    pub fn angle_at(&self, t: u64) -> Option<usize> {
+        self.seg_at(t).map(|i| self.segs[i].angle).or_else(|| self.segs.iter().rev().find(|s| s.end_ms <= t).map(|s| s.angle))
+    }
+
+    // ───────── editing
+
+    /// Cut the shot containing `t` in two. Returns the index of the right half.
+    pub fn split_at(&mut self, t: u64) -> Option<usize> {
+        let i = self.seg_at(t)?;
+        let s = self.segs[i];
+        if t < s.start_ms + MIN_SEG_MS || t + MIN_SEG_MS > s.end_ms {
+            return None;
+        }
+        self.segs[i].end_ms = t;
+        self.segs.insert(i + 1, Seg { start_ms: t, end_ms: s.end_ms, angle: s.angle });
+        Some(i + 1)
+    }
+
+    /// Show `angle` for `[a, b)`: splits at both ends and re-labels the shots inside. Gaps stay gaps.
+    pub fn assign(&mut self, a: u64, b: u64, angle: usize) {
+        if b <= a || angle >= self.angles.len() {
+            return;
+        }
+        self.split_at(a);
+        self.split_at(b);
+        for s in &mut self.segs {
+            if s.start_ms >= a && s.end_ms <= b {
+                s.angle = angle;
+            }
+        }
+        self.merge_adjacent();
+    }
+
+    /// Ripple-delete `[a, b)`: the footage is removed and everything after plays earlier.
+    pub fn delete_range(&mut self, a: u64, b: u64) {
+        if b <= a {
+            return;
+        }
+        self.split_at(a);
+        self.split_at(b);
+        self.segs.retain(|s| !(s.start_ms >= a && s.end_ms <= b));
+        self.normalize();
+    }
+
+    /// Join neighbours that are contiguous and show the same angle.
+    pub fn merge_adjacent(&mut self) {
+        let mut out: Vec<Seg> = Vec::with_capacity(self.segs.len());
+        for s in self.segs.drain(..) {
+            match out.last_mut() {
+                Some(l) if l.end_ms == s.start_ms && l.angle == s.angle => l.end_ms = s.end_ms,
+                _ => out.push(s),
+            }
+        }
+        self.segs = out;
+    }
+
+    /// Move the edge between shot `i` and `i + 1` (or, with no neighbour, shot `i`'s own end) to `t`.
+    pub fn move_end(&mut self, i: usize, t: u64) {
+        if i >= self.segs.len() {
+            return;
+        }
+        let lo = self.segs[i].start_ms + MIN_SEG_MS;
+        let next = self.segs.get(i + 1).copied();
+        match next {
+            Some(n) if n.start_ms == self.segs[i].end_ms => {
+                let t = t.clamp(lo, n.end_ms.saturating_sub(MIN_SEG_MS));
+                self.segs[i].end_ms = t;
+                self.segs[i + 1].start_ms = t;
+            }
+            _ => {
+                let hi = next.map_or(self.timeline_len(), |n| n.start_ms);
+                self.segs[i].end_ms = t.clamp(lo, hi.max(lo));
+            }
+        }
+    }
+
+    /// Move the start of shot `i` (the edge with the previous shot is moved together when contiguous).
+    pub fn move_start(&mut self, i: usize, t: u64) {
+        if i >= self.segs.len() {
+            return;
+        }
+        if i > 0 && self.segs[i - 1].end_ms == self.segs[i].start_ms {
+            self.move_end(i - 1, t);
+        } else {
+            let lo = if i > 0 { self.segs[i - 1].end_ms } else { 0 };
+            let hi = self.segs[i].end_ms.saturating_sub(MIN_SEG_MS);
+            self.segs[i].start_ms = t.clamp(lo, hi.max(lo));
+        }
+    }
+
+    /// Replace the whole edit with "from this time on show this angle" switch points, minus any
+    /// removed ranges. Coverage is respected by [`Project::normalize`].
+    pub fn from_switches(&mut self, switches: &[(u64, usize)], removes: &[(u64, u64)]) {
+        let mut sw: Vec<(u64, usize)> = switches.iter().copied().filter(|s| s.1 < self.angles.len()).collect();
+        sw.sort_by_key(|s| s.0);
+        let end = self.timeline_len();
+        let mut segs = Vec::new();
+        for (i, &(t, a)) in sw.iter().enumerate() {
+            let e = sw.get(i + 1).map_or(end, |n| n.0);
+            if e > t {
+                segs.push(Seg { start_ms: t, end_ms: e, angle: a });
+            }
+        }
+        // anything before the first switch shows the first switch's angle
+        if let Some(&(t0, a0)) = sw.first() {
+            if t0 > 0 {
+                segs.insert(0, Seg { start_ms: 0, end_ms: t0, angle: a0 });
+            }
+        }
+        self.segs = segs;
+        for &(a, b) in removes {
+            self.delete_range_inner(a, b);
+        }
+        self.normalize();
+        self.merge_adjacent();
+    }
+
+    fn delete_range_inner(&mut self, a: u64, b: u64) {
+        if b <= a {
+            return;
+        }
+        let mut out = Vec::with_capacity(self.segs.len() + 1);
+        for s in self.segs.drain(..) {
+            if s.end_ms <= a || s.start_ms >= b {
+                out.push(s);
+                continue;
+            }
+            if s.start_ms < a {
+                out.push(Seg { end_ms: a, ..s });
+            }
+            if s.end_ms > b {
+                out.push(Seg { start_ms: b, ..s });
+            }
+        }
+        self.segs = out;
+    }
+
+    /// Remove angle `i` and re-point shots that used it at `fallback`.
+    pub fn remove_angle(&mut self, i: usize) {
+        if i >= self.angles.len() || self.angles.len() < 2 {
+            return;
+        }
+        self.angles.remove(i);
+        let fb = if i == 0 { 0 } else { i - 1 };
+        for s in &mut self.segs {
+            if s.angle == i {
+                s.angle = fb;
+            } else if s.angle > i {
+                s.angle -= 1;
+            }
+        }
+        if self.audio == i {
+            self.audio = 0;
+        } else if self.audio > i {
+            self.audio -= 1;
+        }
+        self.rebase();
+        self.normalize();
+        self.merge_adjacent();
+    }
+
+    // ───────── playback / export plan
+
+    /// Pieces of `[s, e)` that angle `a` can actually show; time it doesn't cover is filled from
+    /// whichever other angle does.
+    fn cover(&self, a: usize, s: u64, e: u64) -> Vec<(u64, u64, usize)> {
+        let mut out = Vec::new();
+        let mut p = s;
+        while p < e {
+            if self.angles[a].covers(p) {
+                let end = self.angles[a].span().1.min(e);
+                out.push((p, end, a));
+                p = end;
+                continue;
+            }
+            // not covered by the chosen angle: borrow the angle that covers `p` the longest (or, if
+            // the chosen angle starts later, only until it does)
+            let own_start = self.angles[a].span().0;
+            let limit = if own_start > p { own_start.min(e) } else { e };
+            let best = (0..self.angles.len())
+                .filter(|&b| b != a && self.angles[b].covers(p))
+                .max_by_key(|&b| (self.angles[b].span().1, std::cmp::Reverse(b)));
+            match best {
+                Some(b) => {
+                    let end = self.angles[b].span().1.min(limit);
+                    out.push((p, end, b));
+                    p = end;
+                }
+                None => p = limit.max(p + 1),
+            }
+        }
+        out
+    }
+
+    pub fn plan(&self) -> Plan {
+        let mut plan = Plan::default();
+        let mut out = 0u64;
+        for s in &self.segs {
+            if s.angle >= self.angles.len() || s.end_ms <= s.start_ms {
+                continue;
+            }
+            for (a, b, ang) in self.cover(s.angle, s.start_ms, s.end_ms) {
+                plan.video.push(PlanSeg { out_ms: out + (a - s.start_ms), t_ms: a, src_ms: self.angles[ang].src_ms(a), len_ms: b - a, angle: ang });
+            }
+            if self.audio < self.angles.len() {
+                for (a, b, ang) in self.cover(self.audio, s.start_ms, s.end_ms) {
+                    if self.angles[ang].has_audio {
+                        plan.audio.push(PlanSeg { out_ms: out + (a - s.start_ms), t_ms: a, src_ms: self.angles[ang].src_ms(a), len_ms: b - a, angle: ang });
+                    }
+                }
+            }
+            out += s.len();
+        }
+        plan.out_len = out;
+        plan
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn angle(offset: i64, dur: u64) -> Angle {
+        Angle { id: new_id("a"), name: "x".into(), duration_ms: dur, offset_ms: offset, has_audio: true, ..Default::default() }
+    }
+    fn proj() -> Project {
+        let mut p = Project { angles: vec![angle(0, 60_000), angle(2_000, 60_000), angle(5_000, 40_000)], ..Default::default() };
+        p.reset_edit(0);
+        p
+    }
+
+    #[test]
+    fn letters() {
+        assert_eq!(letter(0), "A");
+        assert_eq!(letter(25), "Z");
+        assert_eq!(letter(26), "AA");
+    }
+
+    #[test]
+    fn starts_as_one_shot_over_everything() {
+        let p = proj();
+        assert_eq!(p.segs, vec![Seg { start_ms: 0, end_ms: 62_000, angle: 0 }]);
+        assert_eq!(p.timeline_len(), 62_000);
+    }
+
+    #[test]
+    fn assign_splits_and_merges() {
+        let mut p = proj();
+        p.assign(10_000, 20_000, 1);
+        assert_eq!(p.segs.len(), 3);
+        assert_eq!(p.segs[1], Seg { start_ms: 10_000, end_ms: 20_000, angle: 1 });
+        p.assign(10_000, 20_000, 0);
+        assert_eq!(p.segs.len(), 1, "painting it back merges");
+    }
+
+    #[test]
+    fn delete_ripples_in_the_plan() {
+        let mut p = proj();
+        p.delete_range(10_000, 20_000);
+        assert_eq!(p.out_len(), 52_000);
+        let plan = p.plan();
+        assert_eq!(plan.out_len, 52_000);
+        assert_eq!(plan.t_to_out(25_000), 15_000);
+        assert_eq!(plan.out_to_t(15_000), 25_000);
+        assert_eq!(plan.t_to_out(15_000), 10_000, "inside a gap resumes after it");
+    }
+
+    #[test]
+    fn plan_borrows_another_angle_where_one_is_missing() {
+        let mut p = proj();
+        // angle 2 only exists from 5s to 45s; ask for it over 0..20s
+        p.assign(0, 20_000, 2);
+        let plan = p.plan();
+        let first = plan.video[0];
+        assert_ne!(first.angle, 2, "0-5s is not covered by angle 2");
+        assert!(plan.video.iter().any(|s| s.angle == 2 && s.t_ms == 5_000));
+        let total: u64 = plan.video.iter().map(|s| s.len_ms).sum();
+        assert_eq!(total, plan.out_len);
+        // video pieces tile the output with no holes
+        let mut at = 0;
+        for s in &plan.video {
+            assert_eq!(s.out_ms, at);
+            at += s.len_ms;
+        }
+        // source times account for each file's offset
+        let b = plan.video.iter().find(|s| s.angle == 2).unwrap();
+        assert_eq!(b.src_ms, 0);
+    }
+
+    #[test]
+    fn boundaries_move_together() {
+        let mut p = proj();
+        p.assign(10_000, 20_000, 1);
+        p.move_end(1, 25_000);
+        assert_eq!(p.segs[1].end_ms, 25_000);
+        assert_eq!(p.segs[2].start_ms, 25_000);
+        p.move_start(1, 8_000);
+        assert_eq!(p.segs[0].end_ms, 8_000);
+        assert_eq!(p.segs[1].start_ms, 8_000);
+    }
+
+    #[test]
+    fn switch_points_build_an_edit() {
+        let mut p = proj();
+        p.from_switches(&[(0, 0), (8_000, 1), (15_000, 0)], &[(40_000, 45_000)]);
+        assert_eq!(p.segs.len(), 4);
+        assert_eq!(p.segs[1], Seg { start_ms: 8_000, end_ms: 15_000, angle: 1 });
+        assert_eq!(p.out_len(), 57_000);
+    }
+
+    #[test]
+    fn removing_an_angle_repoints_shots() {
+        let mut p = proj();
+        p.assign(0, 5_000, 1);
+        p.assign(5_000, 9_000, 2);
+        p.remove_angle(1);
+        assert_eq!(p.angles.len(), 2);
+        assert!(p.segs.iter().all(|s| s.angle < 2));
+        assert_eq!(p.angles[0].offset_ms, 0);
+    }
+
+    #[test]
+    fn rebase_shifts_the_edit() {
+        let mut p = proj();
+        p.angles[0].offset_ms = 3_000;
+        p.rebase();
+        assert_eq!(p.angles.iter().map(|a| a.offset_ms).min(), Some(0));
+    }
+}
