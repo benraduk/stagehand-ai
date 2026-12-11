@@ -1,0 +1,12 @@
+[package]
+name = "editai-sync-spike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Throwaway spike: runs EditAI's own GCC-PHAT sync (unchanged, pinned commit) against
+# synthetic music-video takes. See RESULTS.md. Not part of the product.
+[dependencies]
+editai-core = { git = "https://github.com/MarshallNickolauson/EditAI", rev = "73f4b767c5b7d00fb8f86f74af256916837737af" }
+
+[workspace]
