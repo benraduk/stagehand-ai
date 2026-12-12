@@ -208,8 +208,10 @@ impl Project {
                 continue;
             }
             // footage the outgoing take has after the cut and the incoming one before it
-            let after_avail = a.span().1.min(len).saturating_sub(t);
-            let before_avail = t.saturating_sub(b.span().0);
+            // ... and never past the shot on either side, so a transition only ever overlaps the
+            // two shots that meet at its cut
+            let after_avail = a.span().1.min(len).saturating_sub(t).min(next.len_ms);
+            let before_avail = t.saturating_sub(b.span().0).min(prev.len_ms);
             let k = fps.nearest_frame(t);
             let mut h = fps.nearest_frame(style.dur_ms) / 2;
             while h > 0 && (edge_before(fps, t, k, h) > before_avail || edge_after(fps, t, k, h) > after_avail) {
@@ -418,6 +420,20 @@ mod tests {
         // the 1 s shot before keeps a long-ish dissolve where it can
         assert_eq!(x[0].t_ms, 9_000);
         assert_eq!(x[0].frames, 24);
+    }
+
+    #[test]
+    fn a_transition_stays_inside_its_two_shots() {
+        // a 120 ms shot (3 frames) with a hard cut before it and a 24-frame dissolve after it
+        let mut p = song();
+        p.angles.push(take(0, 20_000));
+        p.assign(9_880, 10_000, 2);
+        assert_eq!(p.cuts(), vec![9_880, 10_000]);
+        p.set_transition(10_000, style(TransitionKind::Fade, 24));
+        let x = p.plan().transitions[0];
+        assert!(x.before_ms <= 120, "{x:?}");
+        assert_eq!((x.before_ms, x.after_ms), (x.before_ms, x.before_ms));
+        assert_eq!(x.frames, 2, "3 frames of shot leave room for 1 frame either side");
     }
 
     #[test]
