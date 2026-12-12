@@ -41,9 +41,10 @@ pub const WEAK_SCORE: f32 = 5.0;
 /// How many of the strongest peaks get that second check.
 pub const WEAK_PEAKS: usize = 6;
 /// A weak peak is accepted when at least this many windows, and this share of them, line up on
-/// it within [`INLIER_MS`]. A wrong place gets none or one.
+/// it within [`INLIER_MS`]. A wrong place usually gets none; a repeat of the same music elsewhere in
+/// the song can get a few (6 of 44 on a real take), so the share matters as much as the count.
 pub const WEAK_MIN_WINDOWS: usize = 6;
-pub const WEAK_MIN_SHARE: f32 = 0.2;
+pub const WEAK_MIN_SHARE: f32 = 0.25;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MasterMatch {
