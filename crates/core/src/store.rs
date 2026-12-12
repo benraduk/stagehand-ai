@@ -15,6 +15,10 @@ pub const WAVE_STEP_MS: u64 = 20;
 /// Milliseconds between preview stills of each angle.
 pub const THUMB_STEP_MS: u64 = 5000;
 
+/// Tests that set STAGEHAND_HOME (process-wide) hold this so they don't race.
+#[cfg(test)]
+pub static TEST_HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn home() -> PathBuf {
     if let Ok(p) = std::env::var("STAGEHAND_HOME") {
         if !p.is_empty() {
@@ -134,7 +138,7 @@ pub fn project_file(dir: &Path) -> PathBuf {
     dir.join("project.json")
 }
 
-fn read_json<T: for<'a> Deserialize<'a>>(p: &Path) -> Result<T, String> {
+pub fn read_json<T: for<'a> Deserialize<'a>>(p: &Path) -> Result<T, String> {
     let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
     serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display()))
 }

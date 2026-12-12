@@ -5,6 +5,7 @@
 //! stagehand-cli sync     [PROJECT] [--json]
 //! stagehand-cli info     [PROJECT] [--json]
 //! stagehand-cli set-sync [PROJECT] --take B (--offset MS | --candidate N) [--json]
+//! stagehand-cli sections [PROJECT] [--again] [--json]
 //! ```
 //! PROJECT is a project folder, id or title; left out, the most recent project is used.
 
@@ -22,10 +23,14 @@ Usage:
   stagehand-cli sync     [PROJECT] [--json]
   stagehand-cli info     [PROJECT] [--json]
   stagehand-cli set-sync [PROJECT] --take TAKE (--offset MS | --candidate N) [--json]
+  stagehand-cli sections [PROJECT] [--again] [--json]
 
 PROJECT is a project folder, id or title (default: the most recent project).
 TAKE in set-sync is a letter (A, B, ...), a 1-based number, or the take's name.
-Candidates are numbered from 1, best first, as `info` lists them.";
+Candidates are numbered from 1, best first, as `info` lists them.
+`sections` asks Gemini (your GEMINI_API_KEY, from the environment, a .env file or the
+Keychain) to name the song's sections, snapped to bars; only the song's audio is sent.
+Stored sections are shown without asking again unless --again is given.";
 
 struct Args {
     pos: Vec<String>,
@@ -93,6 +98,7 @@ fn run(raw: &[String]) -> Result<String, String> {
         "sync" => sync(rest),
         "info" => info(rest),
         "set-sync" => set_sync(rest),
+        "sections" => sections(rest),
         other => Err(format!("unknown command \"{other}\"\n\n{USAGE}")),
     }
 }
@@ -136,6 +142,24 @@ fn info(rest: &[String]) -> Result<String, String> {
     let dir = project_dir(&a)?;
     let p = store::load_project(&dir)?;
     Ok(render(&dir, &master_project::current_report(&dir, &p)?, a.has("json")))
+}
+
+fn sections(rest: &[String]) -> Result<String, String> {
+    let a = Args::parse(rest, &[])?;
+    a.only(&["json", "again"])?;
+    let dir = project_dir(&a)?;
+    let s = match stagehand_core::sections::load(&dir) {
+        Some(s) if !a.has("again") => s,
+        _ => {
+            let p = store::load_project(&dir)?;
+            stagehand_core::sections::find(&dir, &p)?
+        }
+    };
+    if a.has("json") {
+        return Ok(json(&serde_json::to_value(&s).map_err(|e| e.to_string())?));
+    }
+    let genre = if s.genre.is_empty() { String::new() } else { format!("{} · ", s.genre) };
+    Ok(format!("{genre}{} sections (by {})\n{}", s.sections.len(), s.source, stagehand_core::sections::table(&s)))
 }
 
 fn set_sync(rest: &[String]) -> Result<String, String> {
