@@ -581,6 +581,10 @@ impl App {
         if let Some(t) = toast {
             self.toast(t);
         }
+        if sync_changed {
+            self.reload_from_disk(false);
+            self.toast("Sync updated from outside the app (⌘Z to undo)");
+        }
     }
 
     // ───────── thumbnails
