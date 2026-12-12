@@ -2570,6 +2570,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stagehand-cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "stagehand-core",
+]
+
+[[package]]
 name = "stagehand-core"
 version = "0.1.0"
 dependencies = [

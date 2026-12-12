@@ -84,6 +84,9 @@ struct Track {
     duration: u64,
     samples: u64,
     sample_time: u64,
+    /// Leading empty edits (movie timescale) and the first real edit's media start (track timescale).
+    edit_lead: u64,
+    edit_media_start: Option<i64>,
 }
 
 fn read_track(file: &mut File, a: u64, b: u64) -> Track {
@@ -99,6 +102,11 @@ fn read_track(file: &mut File, a: u64, b: u64) -> Track {
                 }
             }
         }
+        b"edts" => children(file, a, b, |file, kind, a, b| {
+            if &kind == b"elst" {
+                read_elst(file, a, b, &mut t);
+            }
+        }),
         b"mdia" => children(file, a, b, |file, kind, a, b| match &kind {
             b"mdhd" => {
                 if let Some(h) = read_at(file, a, 32.min((b - a) as usize)) {
@@ -141,14 +149,60 @@ fn read_track(file: &mut File, a: u64, b: u64) -> Track {
     t
 }
 
-/// Probe a camera file. Errors if it has no video track.
-pub fn probe_video(path: &Path) -> Result<VideoInfo, String> {
-    let name = path.display().to_string();
-    let mut file = File::open(path).map_err(|e| format!("{name}: {e}"))?;
-    let len = file.metadata().map_err(|e| format!("{name}: {e}"))?.len();
+/// Leading empty edits, then where the first real edit starts in the track's media.
+fn read_elst(file: &mut File, a: u64, b: u64, t: &mut Track) {
+    let Some(h) = read_at(file, a, 8) else { return };
+    let v1 = h[0] == 1;
+    let n = be32(&h, 4).min(10_000) as usize;
+    let size = if v1 { 20 } else { 12 };
+    if a + 8 + (n * size) as u64 > b {
+        return;
+    }
+    let Some(e) = read_at(file, a + 8, n * size) else { return };
+    for i in 0..n {
+        let o = i * size;
+        let (dur, media) = if v1 { (be64(&e, o), be64(&e, o + 8) as i64) } else { (be32(&e, o), be32(&e, o + 4) as u32 as i32 as i64) };
+        if media < 0 {
+            t.edit_lead += dur;
+        } else {
+            t.edit_media_start = Some(media);
+            return;
+        }
+    }
+}
+
+/// How a file's sound lines up with its movie timeline, from the audio track's edit list:
+/// `lead_secs` of silence before the sound starts, and `skip_secs` of decoded sound to drop first
+/// (encoder priming, e.g. 1024 samples for AAC from ffmpeg, 2112 from Apple devices).
+/// Decoders that ignore edit lists are otherwise off by that much.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AudioEdit {
+    pub lead_secs: f64,
+    pub skip_secs: f64,
+}
+
+/// [`AudioEdit`] for an MP4/MOV file; `None` for other files or no edit list.
+pub fn audio_edit(path: &Path) -> Option<AudioEdit> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let (tracks, movie) = read_movie(&mut file, len);
+    let t = tracks.iter().find(|t| &t.handler == b"soun")?;
+    if t.edit_lead == 0 && t.edit_media_start.is_none() {
+        return None;
+    }
+    let lead_secs = if movie.0 > 0 { t.edit_lead as f64 / movie.0 as f64 } else { 0.0 };
+    let skip_secs = match (t.edit_media_start, t.timescale) {
+        (Some(m), ts) if ts > 0 && m > 0 => m as f64 / ts as f64,
+        _ => 0.0,
+    };
+    Some(AudioEdit { lead_secs, skip_secs })
+}
+
+/// Every track, plus the movie (timescale, duration).
+fn read_movie(file: &mut File, len: u64) -> (Vec<Track>, (u64, u64)) {
     let mut tracks = Vec::new();
     let mut movie = (0u64, 0u64);
-    children(&mut file, 0, len, |file, kind, a, b| {
+    children(file, 0, len, |file, kind, a, b| {
         if &kind == b"moov" {
             children(file, a, b, |file, kind, a, b| match &kind {
                 b"trak" => tracks.push(read_track(file, a, b)),
@@ -161,6 +215,15 @@ pub fn probe_video(path: &Path) -> Result<VideoInfo, String> {
             });
         }
     });
+    (tracks, movie)
+}
+
+/// Probe a camera file. Errors if it has no video track.
+pub fn probe_video(path: &Path) -> Result<VideoInfo, String> {
+    let name = path.display().to_string();
+    let mut file = File::open(path).map_err(|e| format!("{name}: {e}"))?;
+    let len = file.metadata().map_err(|e| format!("{name}: {e}"))?.len();
+    let (tracks, movie) = read_movie(&mut file, len);
     let video = tracks.iter().find(|t| &t.handler == b"vide").ok_or_else(|| format!("{name}: no video track in this file"))?;
     let has_audio = tracks.iter().any(|t| &t.handler == b"soun");
     let ms = |ts: u64, d: u64| if ts == 0 { 0 } else { (d as u128 * 1000 / ts as u128) as u64 };
@@ -181,6 +244,15 @@ mod tests {
         assert!((v.fps - 24.0).abs() < 0.01, "{v:?}");
         assert!((v.duration_ms as i64 - 2_000).abs() <= 50, "{v:?}");
         assert!(v.has_audio);
+    }
+
+    #[test]
+    fn reads_the_aac_priming_from_the_edit_list() {
+        // ffmpeg writes media_time = 1024 samples for AAC at 44.1/48 kHz
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/take-aac.mov");
+        let e = audio_edit(&p).unwrap();
+        assert_eq!(e.lead_secs, 0.0);
+        assert!(e.skip_secs > 0.020 && e.skip_secs < 0.025, "{e:?}");
     }
 
     #[test]

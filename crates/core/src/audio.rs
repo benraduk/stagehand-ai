@@ -84,6 +84,13 @@ pub fn decode_mono_16k(path: &Path) -> Result<Decoded, String> {
     if rate == 0 || mono.is_empty() {
         return Err(format!("{name}: the audio track is empty"));
     }
+    // MP4/MOV: put the sound where the movie's edit list says (symphonia ignores edit lists)
+    if let Some(e) = crate::probe::audio_edit(path) {
+        let skip = ((e.skip_secs * rate as f64).round() as usize).min(mono.len());
+        let lead = (e.lead_secs * rate as f64).round() as usize;
+        mono.drain(..skip);
+        mono.splice(0..0, std::iter::repeat(0.0).take(lead));
+    }
     let duration_ms = (mono.len() as u64 * 1000 + rate as u64 / 2) / rate as u64;
     Ok(Decoded { info: AudioInfo { sample_rate: rate, channels: channels as u16, duration_ms }, pcm: resample(&mono, rate, SYNC_RATE) })
 }

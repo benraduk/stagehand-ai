@@ -12,11 +12,29 @@ Status: Phase 1 (load takes + master track, sync to the master). The code starts
 Needs [Rust](https://rustup.rs) (stable), CMake (`brew install cmake`) and the Xcode command line tools.
 
 ```bash
-cargo test -p stagehand-core          # core model and sync tests (also run on Linux)
+cargo test -p stagehand-core -p stagehand-cli   # core, sync and CLI tests (also run on Linux)
 cargo run -p stagehand                # the app (debug)
 cargo run -p stagehand -- --help      # headless commands
 ./scripts/bundle.sh --install         # release app in ~/Applications/Stagehand.app
 ```
+
+## Sync a shoot from the command line (any OS)
+
+`stagehand-cli` loads the mastered song and the camera takes, syncs every take to the song and
+reports where each one sits. It needs no app and no macOS, so an AI agent can drive it.
+
+```bash
+cargo install --path crates/cli
+stagehand-cli import --master song.wav cam1/*.MOV cam2/*.MP4   # make a project and sync it
+stagehand-cli info                                             # the latest project's sync (add --json)
+stagehand-cli set-sync --take C --candidate 2                  # a chorus-only take: pick its place
+stagehand-cli set-sync --take D --offset 61250                 # or place a take by hand (ms)
+stagehand-cli sync                                             # re-sync; hand-set takes are kept
+```
+
+Each take is `synced`, `ambiguous` (it matches more than one place, such as a repeated chorus,
+and is hidden until you pick), `failed`, or `manual`. The report also gives clock drift and the
+stretches of the song the take really covers. Full numbers go to `sync.json` in the project folder.
 
 - [Technical plan](docs/technical-plan.md): architecture, sync, music analysis, EDL schema, MCP operations, milestones
 - [EditAI audit](docs/research/editai-audit.md): what the editor base really does, at a pinned commit
