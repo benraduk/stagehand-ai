@@ -208,11 +208,43 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
         if (!at) at = [comp addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
         [at insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil];
     }
+    // Instructions must cover the whole output with no gaps: where no camera has footage (a music
+    // project's song plays on), show black.
+    [instructions sortUsingComparator:^NSComparisonResult(AVMutableVideoCompositionInstruction *a, AVMutableVideoCompositionInstruction *b) {
+        return CMTimeCompare(a.timeRange.start, b.timeRange.start);
+    }];
+    NSMutableArray *filled = [NSMutableArray array];
+    CMTime cursor = kCMTimeZero;
+    CMTime end = ms_time([plan[@"outLen"] doubleValue]);
+    for (AVMutableVideoCompositionInstruction *ins in instructions) {
+        if (CMTimeCompare(ins.timeRange.start, cursor) > 0) {
+            AVMutableVideoCompositionInstruction *black = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
+            black.timeRange = CMTimeRangeFromTimeToTime(cursor, ins.timeRange.start);
+            black.layerInstructions = @[];
+            black.backgroundColor = [NSColor blackColor].CGColor;
+            [filled addObject:black];
+        }
+        [filled addObject:ins];
+        cursor = CMTimeRangeGetEnd(ins.timeRange);
+    }
+    if (CMTimeCompare(end, cursor) > 0) {
+        AVMutableVideoCompositionInstruction *black = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
+        black.timeRange = CMTimeRangeFromTimeToTime(cursor, end);
+        black.layerInstructions = @[];
+        black.backgroundColor = [NSColor blackColor].CGColor;
+        [filled addObject:black];
+    }
     AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
-    vc.instructions = instructions;
+    vc.instructions = filled;
     vc.renderSize = CGSizeMake(RW, RH);
-    int fps = MAX(1, [plan[@"fps"] intValue]);
-    vc.frameDuration = CMTimeMake(1, fps);
+    // exact rates (23.976 = 24000/1001) when given; whole frames per second otherwise
+    int num = [plan[@"fpsNum"] intValue], den = [plan[@"fpsDen"] intValue];
+    if (num > 0 && den > 0) {
+        vc.frameDuration = CMTimeMake(den, num);
+    } else {
+        int fps = MAX(1, [plan[@"fps"] intValue]);
+        vc.frameDuration = CMTimeMake(1, fps);
+    }
     *outComp = comp;
     *outVC = vc;
     return nil;

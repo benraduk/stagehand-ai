@@ -6,6 +6,7 @@ use crate::native;
 use crate::whisper;
 use stagehand_core::master_project;
 use stagehand_core::probe::VideoInfo;
+use stagehand_core::timebase::Fps;
 use stagehand_core::project::{new_id, now_ms, slug, Angle, Project};
 use stagehand_core::store::{self, THUMB_STEP_MS, WAVE_STEP_MS};
 use stagehand_core::sync;
@@ -453,14 +454,13 @@ pub fn frame_size(proj: &Project, height: u32) -> (u32, u32) {
     (w & !1, height & !1)
 }
 
-/// The nearest standard frame rate of the fastest camera, so no camera is slowed down.
-pub fn out_fps(proj: &Project) -> u32 {
-    let max = proj.angles.iter().map(|a| a.fps).fold(0.0f32, f32::max);
-    [24u32, 25, 30, 50, 60].iter().copied().min_by_key(|&s| ((s as f32 - max).abs() * 100.0) as i64).unwrap_or(30)
+/// The output frame rate: the fastest camera's rate, kept exact (23.976 stays 24000/1001).
+pub fn out_fps(proj: &Project) -> Fps {
+    stagehand_core::timebase::project_fps(proj)
 }
 
 /// The JSON the native layer builds its composition from.
-pub fn plan_json(proj: &Project, width: u32, height: u32, fps: u32) -> String {
+pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps) -> String {
     let plan = proj.plan();
     // the native layer only knows a list of files: the master track goes after the cameras
     let master_index = proj.angles.len();
@@ -479,7 +479,9 @@ pub fn plan_json(proj: &Project, width: u32, height: u32, fps: u32) -> String {
         "outLen": plan.out_len,
         "width": width,
         "height": height,
-        "fps": fps,
+        "fps": fps.as_f64().round() as u32,
+        "fpsNum": fps.num,
+        "fpsDen": fps.den,
     })
     .to_string()
 }
