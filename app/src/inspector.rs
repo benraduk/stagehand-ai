@@ -125,6 +125,12 @@ impl App {
             y += 16.0;
             ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
             y += 18.0;
+            if n_angles > 1 {
+                y = self.ai_cut_block(ctx, ui, x, y, w);
+                y += 16.0;
+                ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
+                y += 18.0;
+            }
         }
 
         // ── auto-cut

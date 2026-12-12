@@ -85,6 +85,9 @@ pub struct Editor {
     pub finding_sections: bool,
     /// A section boundary being dragged on the ruler band: the section whose start moves.
     pub sec_drag: Option<usize>,
+    /// The AI cut: the director's brief, and whether Gemini is planning.
+    pub ai_brief: String,
+    pub ai_cutting: bool,
     pub max_shot_s: f32,
     pub silence_ms: f32,
     pub follow: bool,
@@ -144,6 +147,8 @@ impl Editor {
             sections: None,
             finding_sections: false,
             sec_drag: None,
+            ai_brief: String::new(),
+            ai_cutting: false,
             max_shot_s: 9.0,
             silence_ms: 700.0,
             follow: true,

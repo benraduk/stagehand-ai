@@ -36,6 +36,7 @@ Each take is `synced`, `ambiguous` (it matches more than one place, such as a re
 and is hidden until you pick), `failed`, or `manual`. The report also gives clock drift and the
 stretches of the song the take really covers. Full numbers go to `sync.json` in the project folder.
 
+- [Agents and AI](docs/agents.md): Claude over MCP, Gemini song sections and the AI cut, keys and privacy
 - [Technical plan](docs/technical-plan.md): architecture, sync, music analysis, EDL schema, MCP operations, milestones
 - [EditAI audit](docs/research/editai-audit.md): what the editor base really does, at a pinned commit
 - [Reuse map](docs/research/reuse-map.md): licences and what we take from each donor repository

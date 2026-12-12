@@ -231,6 +231,17 @@ pub fn ask_about_audio(cfg: &Config, wav: &[u8], prompt: &str, schema: &Value) -
     reply_json(&reply)
 }
 
+/// A text-only question (no audio is sent); return the model's JSON answer.
+pub fn ask_text(cfg: &Config, prompt: &str, schema: &Value) -> Result<Value, String> {
+    let body = json!({
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema, "temperature": 0.4}
+    });
+    let url = format!("{}/v1beta/models/{}:generateContent", cfg.base_url, cfg.model);
+    let reply: Value = agent().post(&url).set("x-goog-api-key", &cfg.api_key).send_json(body).map_err(|e| http_error(e, &cfg.model))?.into_json().map_err(|e| e.to_string())?;
+    reply_json(&reply)
+}
+
 /// The JSON the model wrote, from a generateContent reply.
 pub fn reply_json(reply: &Value) -> Result<Value, String> {
     if let Some(r) = reply["promptFeedback"]["blockReason"].as_str() {
