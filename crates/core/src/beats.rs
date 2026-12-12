@@ -175,27 +175,31 @@ pub fn analyse(pcm: &[f32]) -> Beats {
 /// by a placed take that covers it, never the same take twice in a row when another fits.
 /// Returns switch points (ms, take) for [`Project::from_switches`].
 pub fn first_cut(p: &Project, beats: &Beats, bars: usize) -> Vec<(u64, usize)> {
-    let len = p.timeline_len();
     let usable: Vec<usize> = (0..p.angles.len()).filter(|&i| p.usable(i)).collect();
-    if usable.is_empty() || len == 0 {
+    let spans: Vec<(u64, u64)> = usable.iter().map(|&i| p.angles[i].span()).collect();
+    cut_on_bars(p.timeline_len(), beats, bars, &spans).into_iter().map(|(t, k)| (t, usable[k])).collect()
+}
+
+/// The same cut over any set of choices (takes, or camera groups), each given by the stretch of the
+/// song it can show. Returns switch points (ms, index into `spans`).
+pub fn cut_on_bars(len: u64, beats: &Beats, bars: usize, spans: &[(u64, u64)]) -> Vec<(u64, usize)> {
+    if spans.is_empty() || len == 0 {
         return Vec::new();
     }
     let mut cuts: Vec<u64> = vec![0];
     cuts.extend(beats.downbeats_ms.iter().copied().filter(|&d| d < len).step_by(bars.max(1)).filter(|&d| d > 0));
     cuts.dedup();
     let mut out: Vec<(u64, usize)> = Vec::new();
-    let mut used = vec![0usize; p.angles.len()];
+    let mut used = vec![0usize; spans.len()];
     for (k, &a) in cuts.iter().enumerate() {
         let b = cuts.get(k + 1).copied().unwrap_or(len);
         let covered = |i: usize| -> u64 {
-            let (s, e) = p.angles[i].span();
+            let (s, e) = spans[i];
             e.min(b).saturating_sub(s.max(a))
         };
         let prev = out.last().map(|x| x.1);
-        // most of the section covered first, then the take used least, then not the last one
-        let pick = usable
-            .iter()
-            .copied()
+        // most of the section covered first, then the choice used least, then not the last one
+        let pick = (0..spans.len())
             .filter(|&i| covered(i) > 0)
             .max_by_key(|&i| (covered(i) * 10 / (b - a).max(1), Some(i) != prev, std::cmp::Reverse(used[i]), std::cmp::Reverse(i)));
         if let Some(i) = pick {

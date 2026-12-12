@@ -10,6 +10,7 @@
 //! timeline is exactly as long as the song, every angle's `offset_ms` says where its first frame
 //! sits on the song, and the sound of the edit is always the master, never a camera microphone.
 
+pub use crate::groups::{Group, Pick, TopSeg};
 use serde::{Deserialize, Serialize};
 
 pub const MIN_SEG_MS: u64 = 120;
@@ -197,6 +198,13 @@ pub struct Project {
     pub export: ExportSettings,
     /// Last Claude edit (`suggestions.json` rev) that was applied, so each is applied once.
     pub applied_rev: u32,
+    /// Camera groups (music projects). When there are any, `segs` is the flattened picture of
+    /// `top` resolved through each group's own cut; see [`crate::groups`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    /// The top cut between groups and loose cameras (empty without groups).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<TopSeg>,
 }
 
 /// `PlanSeg::angle` of an audio piece that comes from the master track rather than a camera.
@@ -363,6 +371,7 @@ impl Project {
         }
         self.segs = out;
         self.merge_adjacent();
+        self.normalize_groups();
     }
 
     pub fn reset_edit(&mut self, angle: usize) {
@@ -451,6 +460,9 @@ impl Project {
 
     /// Put every cut between two touching shots on a frame start, dropping shots that collapse.
     pub fn snap_to_frames(&mut self, fps: crate::timebase::Fps) {
+        if self.grouped() {
+            return self.snap_groups(fps);
+        }
         for i in 1..self.segs.len() {
             if self.segs[i - 1].end_ms == self.segs[i].start_ms {
                 let t = fps.snap(self.segs[i].start_ms);
@@ -572,13 +584,18 @@ impl Project {
         if i >= self.angles.len() || self.angles.len() < 2 {
             return;
         }
+        let grouped = self.grouped();
         self.angles.remove(i);
         let fb = if i == 0 { 0 } else { i - 1 };
-        for s in &mut self.segs {
-            if s.angle == i {
-                s.angle = fb;
-            } else if s.angle > i {
-                s.angle -= 1;
+        if grouped {
+            self.groups_remove_angle(i, fb);
+        } else {
+            for s in &mut self.segs {
+                if s.angle == i {
+                    s.angle = fb;
+                } else if s.angle > i {
+                    s.angle -= 1;
+                }
             }
         }
         if self.audio == i {
