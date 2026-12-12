@@ -128,6 +128,15 @@ pub fn text_w(ui: &Ui, text: &str, font: FontId) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
 }
 
+/// A one-line text field inside `rect` (the caller paints its background and border): the text
+/// sits vertically centred, `pad` from the left and right edges. Places the TextEdit in an inner
+/// rect itself, since a frameless TextEdit ignores its margin.
+pub fn field(ui: &mut Ui, rect: Rect, te: egui::TextEdit, f: FontId, pad: f32) -> Response {
+    let h = ui.painter().layout_no_wrap("Ag".to_string(), f.clone(), Color32::WHITE).size().y;
+    let inner = Rect::from_center_size(rect.center(), vec2((rect.width() - pad * 2.0).max(10.0), h));
+    ui.put(inner, te.font(f).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()))
+}
+
 /// One-pixel border drawn inside the rect.
 pub fn border(ui: &Ui, rect: Rect, rad: u8, color: Color32) {
     ui.painter().rect_stroke(rect, r(rad), Stroke::new(1.0, color), StrokeKind::Inside);

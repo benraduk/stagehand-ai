@@ -86,10 +86,10 @@ impl App {
         row.x -= 4.0;
         if let Some(mut buf) = editing {
             let tr = row.left(320.0, 28.0);
-            let te = egui::TextEdit::singleline(&mut buf).font(font(13.5)).frame(egui::Frame::NONE).margin(vec2(6.0, 4.0));
+            let te = egui::TextEdit::singleline(&mut buf);
             fill(ui, tr, 6, BG);
             border(ui, tr, 6, ACCENT2);
-            let out = ui.put(tr, te);
+            let out = field(ui, tr, te, font(13.5), 8.0);
             let ed = self.ed.as_mut().unwrap();
             if (!out.has_focus() && !out.gained_focus() && out.lost_focus()) || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let v = buf.trim().to_string();
@@ -209,13 +209,13 @@ impl App {
         }
 
         let list = Rect::from_min_max(pos2(rect.left(), head.bottom()), pos2(rect.right() - 1.0, rect.bottom()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("cam_list").max_rect(list));
         let mut cut: Option<usize> = None;
         let mut audio: Option<usize> = None;
         let mut remove: Option<usize> = None;
         let mut start_rename: Option<usize> = None;
         let mut commit_rename: Option<(usize, String)> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        egui::ScrollArea::vertical().id_salt("cam_list_scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let top0 = ui.cursor().min.y;
             let mut y = top0 + 12.0;
             let (t, shown, selected_angle) = {
@@ -259,8 +259,8 @@ impl App {
                     let nr = Rect::from_min_size(pos2(tx - 4.0, card.top() + 8.0), vec2(tw + 6.0, 24.0));
                     fill(ui, nr, 5, BG);
                     border(ui, nr, 5, ACCENT2);
-                    let te = egui::TextEdit::singleline(&mut buf).font(font(13.0)).frame(egui::Frame::NONE).margin(vec2(5.0, 3.0));
-                    let out = ui.put(nr, te);
+                    let te = egui::TextEdit::singleline(&mut buf);
+                    let out = field(ui, nr, te, font(13.0), 6.0);
                     out.request_focus();
                     if ui.input(|i| i.key_pressed(egui::Key::Enter)) || out.lost_focus() {
                         commit_rename = Some((i, buf.clone()));
@@ -396,12 +396,12 @@ impl App {
         }
 
         let list = Rect::from_min_max(pos2(rect.left(), head.bottom()), pos2(rect.right() - 1.0, rect.bottom()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("group_list").max_rect(list));
         let mut cut_cam: Option<usize> = None;
         let mut cut_pick: Option<Pick> = None;
         let mut open: Option<usize> = None;
         let mut fold: Option<String> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        egui::ScrollArea::vertical().id_salt("group_list_scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let top0 = ui.cursor().min.y;
             let mut y = top0 + 12.0;
             let ed = self.ed.as_ref().unwrap();
