@@ -722,49 +722,18 @@ fn tool_auto_cut(args: &Value) -> Result<Value, String> {
     if l.p.has_master() {
         let b = song_beats(&l)?;
         let bars = args.get("bars").and_then(Value::as_u64).unwrap_or(2).clamp(1, 16) as usize;
-        let p0 = &l.p;
-        let len = p0.timeline_len();
-        let span_of = |m: &[usize]| -> Option<(u64, u64)> {
-            let u: Vec<(u64, u64)> = m.iter().filter(|&&a| p0.usable(a)).map(|&a| p0.angles[a].span()).collect();
-            Some((u.iter().map(|s| s.0).min()?, u.iter().map(|s| s.1).max()?))
+        let mut p = l.p.clone();
+        let (level, what) = match args.get("group").and_then(Value::as_str) {
+            Some(g) => {
+                let g = group_ref(&p, g)?;
+                (crate::project::Level::Group(g), format!("Cut inside {} on the bar lines, every {bars} bars", p.groups[g].name))
+            }
+            None if p.grouped() => (crate::project::Level::Song, format!("Cut between the groups on the bar lines, every {bars} bars")),
+            None => (crate::project::Level::Song, format!("Cut on the bar lines, every {bars} bars")),
         };
-        let mut p = p0.clone();
-        let what = if let Some(gname) = args.get("group").and_then(Value::as_str) {
-            let g = group_ref(p0, gname)?;
-            let m: Vec<usize> = p0.groups[g].members.iter().copied().filter(|&a| p0.usable(a)).collect();
-            let spans: Vec<(u64, u64)> = m.iter().map(|&a| p0.angles[a].span()).collect();
-            let sw: Vec<(u64, usize)> = crate::beats::cut_on_bars(len, &b, bars, &spans).into_iter().map(|(t, k)| (t, m[k])).collect();
-            if sw.is_empty() {
-                return Err(format!("No takes in {} are placed on the song yet.", p0.groups[g].name));
-            }
-            p.inner_switches(g, &sw);
-            format!("Cut inside {} on the bar lines, every {bars} bars", p0.groups[g].name)
-        } else if p0.grouped() {
-            let mut choices: Vec<(Pick, (u64, u64))> = Vec::new();
-            for (g, gr) in p0.groups.iter().enumerate() {
-                if let Some(sp) = span_of(&gr.members) {
-                    choices.push((Pick::Group(g), sp));
-                }
-            }
-            for a in (0..p0.angles.len()).filter(|&a| p0.usable(a) && p0.group_of(a).is_none()) {
-                choices.push((Pick::Angle(a), p0.angles[a].span()));
-            }
-            let spans: Vec<(u64, u64)> = choices.iter().map(|c| c.1).collect();
-            let sw: Vec<(u64, Pick)> = crate::beats::cut_on_bars(len, &b, bars, &spans).into_iter().map(|(t, k)| (t, choices[k].0)).collect();
-            if sw.is_empty() {
-                return Err("No takes are placed on the song yet.".into());
-            }
-            p.top_switches(&sw);
-            format!("Cut between the groups on the bar lines, every {bars} bars")
-        } else {
-            let sw = crate::beats::first_cut(p0, &b, bars);
-            if sw.is_empty() {
-                return Err("No takes are placed on the song yet.".into());
-            }
-            p.from_switches(&sw, &[]);
-            format!("Cut on the bar lines, every {bars} bars")
-        };
-        p.snap_to_frames(crate::timebase::project_fps(&p));
+        if !p.bar_cut(level, &b, bars) {
+            return Err("No takes are placed on the song yet.".into());
+        }
         return Ok(text_result(publish(&l, &p, &what)?));
     }
     let mut o = autocut::Opts::default();

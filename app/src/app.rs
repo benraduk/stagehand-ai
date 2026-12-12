@@ -31,6 +31,8 @@ pub enum Modal {
     Connect { result: Option<(bool, String)>, mcp_path: String, mcp_exists: bool },
     ConfirmDelete { dir: String, title: String },
     ConfirmRemoveAngle { idx: usize, name: String },
+    /// Camera groups: make, rename, recolour and fill groups.
+    Groups(Box<crate::groups_ui::GroupSetup>),
 }
 
 pub struct ModelInfo {
@@ -528,6 +530,14 @@ impl App {
 
     pub fn delete_selected(&mut self) {
         let Some(ed) = &mut self.ed else { return };
+        if ed.project.grouped() {
+            // camera groups: the shot before takes over at the level being edited
+            let (Some(i), Some(s)) = (ed.sel, ed.sel_shot()) else { return };
+            let level = ed.level();
+            ed.commit(|p| p.heal_shot(level, i));
+            ed.sel = ed.project.shot_at(level, s.start_ms);
+            return;
+        }
         let Some(s) = ed.sel_seg() else { return };
         let keep = ed.sel;
         if ed.project.has_master() {
@@ -550,6 +560,52 @@ impl App {
         self.player.grid = !self.player.grid;
     }
 
+    /// Number key `k` (0-based): cut to the k-th choice at the current level (a camera, or with
+    /// camera groups a group or a loose camera on the whole song, a group's camera inside it).
+    pub fn cut_key(&mut self, k: usize) {
+        let Some(ed) = &self.ed else { return };
+        if !ed.project.grouped() {
+            return self.cut_to(k);
+        }
+        if let Some(&p) = ed.choices().get(k) {
+            self.cut_to_pick(p);
+        }
+    }
+
+    /// Camera groups: show `pick` from the playhead to the end of the shot it is in, at the
+    /// level being edited.
+    pub fn cut_to_pick(&mut self, pick: stagehand_core::project::Pick) {
+        let Some(ed) = &mut self.ed else { return };
+        let level = ed.level();
+        let t = ed.t as u64;
+        let shots = ed.shots();
+        let Some(i) = ed.project.shot_at(level, t) else { return };
+        let s = shots[i];
+        if s.pick == pick {
+            return;
+        }
+        let from = if t < s.start_ms + 150 { s.start_ms } else { t };
+        ed.commit(|p| p.set_shot(level, from, s.end_ms, pick));
+        ed.sel = ed.project.shot_at(level, from);
+    }
+
+    /// Camera groups: edit inside group `g` (its own cut).
+    pub fn open_group(&mut self, g: usize) {
+        let Some(ed) = &mut self.ed else { return };
+        if !ed.project.grouped() || g >= ed.project.groups.len() {
+            return;
+        }
+        ed.level = stagehand_core::project::Level::Group(g);
+        ed.sel = ed.shot_at_playhead();
+    }
+
+    /// Camera groups: back to cutting the whole song.
+    pub fn close_group(&mut self) {
+        let Some(ed) = &mut self.ed else { return };
+        ed.level = stagehand_core::project::Level::Song;
+        ed.sel = ed.shot_at_playhead();
+    }
+
     /// Show `angle` from the playhead to the end of the shot it is in.
     pub fn cut_to(&mut self, angle: usize) {
         let Some(ed) = &mut self.ed else { return };
@@ -570,6 +626,23 @@ impl App {
 
     pub fn run_autocut(&mut self) {
         let Some(ed) = &mut self.ed else { return };
+        if ed.project.grouped() {
+            let Some(beats) = ed.beats.clone() else { return self.toast("The song's beats are not analysed yet: Sync again first") };
+            let level = ed.level();
+            let bars = ed.bars_per_shot.round().max(1.0) as usize;
+            let mut ok = false;
+            ed.commit(|p| ok = p.bar_cut(level, &beats, bars));
+            if !ok {
+                return self.toast("No synced takes to cut between");
+            }
+            ed.sel = Some(0);
+            let n = ed.shots().len();
+            let what = match level {
+                stagehand_core::project::Level::Group(g) => format!("Cut inside {}", ed.project.groups[g].name),
+                _ => "Cut between the groups".to_string(),
+            };
+            return self.toast(format!("{what} on the bar lines: {n} shots"));
+        }
         if ed.project.has_master() {
             // music: cut on bar lines, rotating through the takes that cover each stretch
             let Some(beats) = ed.beats.clone() else { return self.toast("The song's beats are not analysed yet: Sync again first") };
@@ -978,12 +1051,13 @@ impl App {
         if pressed(Key::ArrowDown) || pressed(Key::ArrowUp) || pressed(Key::J) || pressed(Key::K) {
             let dir = if ctx.input(|i| i.key_down(Key::ArrowUp) || i.key_down(Key::K)) { -1i32 } else { 1 };
             if let Some(ed) = &mut self.ed {
-                let n = ed.project.segs.len() as i32;
+                let shots = ed.shots();
+                let n = shots.len() as i32;
                 if n > 0 {
                     let cur = ed.shot_at_playhead().or(ed.sel).unwrap_or(0) as i32;
                     let next = (cur + dir).clamp(0, n - 1) as usize;
                     ed.sel = Some(next);
-                    let t = ed.project.segs[next].start_ms as f64;
+                    let t = shots[next].start_ms as f64;
                     self.player.seek(ed, t);
                 }
             }
@@ -1034,32 +1108,47 @@ impl App {
                 ed.looping = !ed.looping;
             }
         }
+        if pressed(Key::Enter) {
+            // camera groups: step into the group on screen at the playhead
+            if let Some(ed) = &self.ed {
+                if ed.level() == stagehand_core::project::Level::Song {
+                    if let Some(stagehand_core::project::Pick::Group(g)) = ed.project.pick_at(ed.t as u64).filter(|_| ed.project.grouped()) {
+                        self.open_group(g);
+                    }
+                }
+            }
+        }
+        if pressed(Key::Escape) {
+            if self.ed.as_ref().map_or(false, |ed| ed.level() != stagehand_core::project::Level::Song) {
+                self.close_group();
+            }
+        }
         if pressed(Key::Num1) {
-            self.cut_to(0);
+            self.cut_key(0);
         }
         if pressed(Key::Num2) {
-            self.cut_to(1);
+            self.cut_key(1);
         }
         if pressed(Key::Num3) {
-            self.cut_to(2);
+            self.cut_key(2);
         }
         if pressed(Key::Num4) {
-            self.cut_to(3);
+            self.cut_key(3);
         }
         if pressed(Key::Num5) {
-            self.cut_to(4);
+            self.cut_key(4);
         }
         if pressed(Key::Num6) {
-            self.cut_to(5);
+            self.cut_key(5);
         }
         if pressed(Key::Num7) {
-            self.cut_to(6);
+            self.cut_key(6);
         }
         if pressed(Key::Num8) {
-            self.cut_to(7);
+            self.cut_key(7);
         }
         if pressed(Key::Num9) {
-            self.cut_to(8);
+            self.cut_key(8);
         }
         if pressed(Key::E) {
             if let Some(ed) = &mut self.ed {

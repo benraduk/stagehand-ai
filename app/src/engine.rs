@@ -7,7 +7,7 @@ use crate::whisper;
 use stagehand_core::master_project;
 use stagehand_core::probe::VideoInfo;
 use stagehand_core::timebase::Fps;
-use stagehand_core::project::{new_id, now_ms, slug, Angle, Project};
+use stagehand_core::project::{new_id, now_ms, slug, Angle, Level, Pick, Project};
 use stagehand_core::store::{self, THUMB_STEP_MS, WAVE_STEP_MS};
 use stagehand_core::sync;
 use stagehand_core::transcript::{Transcript, Word};
@@ -558,34 +558,51 @@ pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos: &[Op
 /// Most takes the angle viewer shows at once (each is a live decode).
 pub const MAX_GRID: usize = 9;
 
-/// The angle viewer's layout: (columns, rows, the take shown in each cell in order).
-/// Only takes placed on the song are shown.
-pub fn angle_grid(proj: &Project) -> (usize, usize, Vec<usize>) {
-    let cells: Vec<usize> = (0..proj.angles.len()).filter(|&i| proj.usable(i)).take(MAX_GRID).collect();
+/// The angle viewer's layout: (columns, rows, what each cell shows, in order). Without camera
+/// groups every placed take gets a cell. With groups, the whole song shows one cell per group
+/// (playing that group's own cut) plus the loose takes; inside a group, its takes.
+pub fn angle_grid(proj: &Project, level: Level) -> (usize, usize, Vec<Pick>) {
+    let cells: Vec<Pick> = proj
+        .choices(level)
+        .into_iter()
+        .filter(|p| match *p {
+            Pick::Angle(a) => proj.usable(a),
+            Pick::Group(g) => proj.groups[g].members.iter().any(|&a| proj.usable(a)),
+        })
+        .take(MAX_GRID)
+        .collect();
     let n = cells.len().max(1);
     let cols = (n as f64).sqrt().ceil() as usize;
     let rows = (n + cols - 1) / cols;
     (cols, rows, cells)
 }
 
-/// Changes whenever what the angle viewer shows changes (takes, their places), but not on cuts.
-pub fn grid_key(proj: &Project) -> u64 {
+/// Changes whenever what the angle viewer shows changes (takes, their places, and with groups
+/// each shown group's own cut), but not on other cuts.
+pub fn grid_key(proj: &Project, level: Level) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let (_, _, cells) = angle_grid(proj);
-    for i in cells {
-        let a = &proj.angles[i];
-        (&a.path, a.offset_ms).hash(&mut h);
+    let (_, _, cells) = angle_grid(proj, level);
+    for p in cells {
+        p.hash(&mut h);
+        match p {
+            Pick::Angle(i) => (&proj.angles[i].path, proj.angles[i].offset_ms).hash(&mut h),
+            Pick::Group(g) => {
+                for s in &proj.groups[g].segs {
+                    let a = &proj.angles[s.angle];
+                    (s.start_ms, s.end_ms, &a.path, a.offset_ms).hash(&mut h);
+                }
+            }
+        }
     }
     proj.master.as_ref().map(|m| (&m.path, m.duration_ms)).hash(&mut h);
     h.finish()
 }
 
-/// The angle viewer's composition: every placed take in its own cell, playing over the song.
-/// Output time is song time.
-pub fn grid_plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos: &[Option<String>]) -> String {
+/// The angle viewer's composition: every cell playing over the song. Output time is song time.
+pub fn grid_plan_json(proj: &Project, level: Level, width: u32, height: u32, fps: Fps, videos: &[Option<String>]) -> String {
     let len = proj.timeline_len();
-    let (cols, rows, cells) = angle_grid(proj);
+    let (cols, rows, cells) = angle_grid(proj, level);
     let master_index = proj.angles.len();
     let mut files = files_json(proj, videos);
     let mut audio = Vec::new();
@@ -594,12 +611,22 @@ pub fn grid_plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos:
         audio.push(json!({"out": 0, "src": 0, "len": len, "angle": master_index}));
     }
     let mut video = Vec::new();
-    for &i in &cells {
-        let a = &proj.angles[i];
-        let (s, e) = a.span();
-        let (s, e) = (s.min(len), e.min(len));
-        if e > s {
-            video.push(json!({"out": s, "src": a.src_ms(s), "len": e - s, "angle": i}));
+    // a take's footage over [s, e) of the song, in cell k
+    let mut put = |k: usize, i: usize, s: u64, e: u64| {
+        let (fs, fe) = proj.angles[i].span();
+        let (s, e) = (s.max(fs).min(len), e.min(fe).min(len));
+        if e > s && proj.usable(i) {
+            video.push(json!({"out": s, "src": proj.angles[i].src_ms(s), "len": e - s, "angle": i, "cell": k}));
+        }
+    };
+    for (k, &p) in cells.iter().enumerate() {
+        match p {
+            Pick::Angle(i) => put(k, i, 0, len),
+            Pick::Group(g) => {
+                for s in &proj.groups[g].segs {
+                    put(k, s.angle, s.start_ms, s.end_ms);
+                }
+            }
         }
     }
     json!({
@@ -612,7 +639,7 @@ pub fn grid_plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos:
         "fps": fps.as_f64().round() as u32,
         "fpsNum": fps.num,
         "fpsDen": fps.den,
-        "grid": {"cols": cols, "rows": rows, "cells": cells.iter().enumerate().map(|(k, &i)| json!({"angle": i, "col": k % cols, "row": k / cols})).collect::<Vec<_>>()},
+        "grid": {"cols": cols, "rows": rows, "cells": cells.iter().enumerate().map(|(k, _)| json!({"col": k % cols, "row": k / cols})).collect::<Vec<_>>()},
     })
     .to_string()
 }

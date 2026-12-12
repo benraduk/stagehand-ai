@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::TextureHandle;
-use stagehand_core::project::{Plan, Project};
+use stagehand_core::project::{Level, Pick, Plan, Project, Shot};
 use stagehand_core::store;
 use stagehand_core::transcript::{sentences, Sentence, Word};
 
@@ -85,6 +85,10 @@ pub struct Editor {
     pub looping: bool,
     /// Whether the first fit-to-window has happened.
     pub fitted: bool,
+    /// Camera groups: the cut being edited (the whole song, or inside one group).
+    pub level: Level,
+    /// Group cards folded shut in the left panel.
+    pub folded: HashSet<String>,
 }
 
 impl Editor {
@@ -136,6 +140,8 @@ impl Editor {
             follow: true,
             looping: false,
             fitted: false,
+            level: Level::Song,
+            folded: HashSet::new(),
         };
         e.sel = if e.project.segs.is_empty() { None } else { Some(0) };
         e
@@ -158,7 +164,29 @@ impl Editor {
 
     /// The shot under the playhead, if it is not in a removed gap.
     pub fn shot_at_playhead(&self) -> Option<usize> {
+        if self.project.grouped() {
+            return self.project.shot_at(self.level(), self.t as u64);
+        }
         self.project.seg_at(self.t as u64)
+    }
+
+    /// The cut being edited (always the whole song without camera groups).
+    pub fn level(&self) -> Level {
+        self.project.level_ok(self.level)
+    }
+
+    /// The shots of the cut being edited.
+    pub fn shots(&self) -> Vec<Shot> {
+        self.project.shots(self.level())
+    }
+
+    pub fn sel_shot(&self) -> Option<Shot> {
+        self.sel.and_then(|i| self.shots().get(i).copied())
+    }
+
+    /// What number keys 1–9 pick at the current level.
+    pub fn choices(&self) -> Vec<Pick> {
+        self.project.choices(self.level())
     }
 
     // ───────── editing
@@ -173,9 +201,11 @@ impl Editor {
 
     fn changed(&mut self) {
         self.project.normalize();
+        self.level = self.project.level_ok(self.level);
+        let n = self.shots().len();
         if let Some(s) = self.sel {
-            if s >= self.project.segs.len() {
-                self.sel = self.project.segs.len().checked_sub(1);
+            if s >= n {
+                self.sel = n.checked_sub(1);
             }
         }
         self.plan = self.project.plan();

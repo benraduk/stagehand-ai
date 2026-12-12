@@ -7,7 +7,7 @@ use crate::app::{App, Modal};
 use crate::engine;
 use crate::home::ellipsize;
 use crate::theme::*;
-use stagehand_core::project::{letter, now_ms};
+use stagehand_core::project::{letter, now_ms, Level, Pick};
 use stagehand_core::store;
 
 pub fn fmt(ms: f64, tenths: bool) -> String {
@@ -183,6 +183,9 @@ impl App {
 
     // ───────── camera list
     fn cameras_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, rect: Rect) {
+        if self.ed.as_ref().unwrap().project.grouped() {
+            return self.groups_ui(ctx, ui, rect);
+        }
         fill(ui, rect, 0, PANEL);
         ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, LINE));
         let head = Rect::from_min_size(rect.min, vec2(rect.width() - 1.0, 52.0));
@@ -194,6 +197,14 @@ impl App {
             if let Some(ps) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "m4v"]).pick_files() {
                 let paths = ps.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 self.add_cameras(ctx, paths);
+            }
+        }
+        // music projects with several takes: group them (one group per player, say)
+        if self.ed.as_ref().unwrap().project.has_master() && count > 2 {
+            let gw = pill_size(ui, "Group", true).x;
+            let gr = Rect::from_min_size(pos2(plus.left() - 6.0 - gw, head.center().y - 14.0), vec2(gw, 28.0));
+            if pill(ui, Id::new("group_cams"), gr, "Group", false, true, true).on_hover_text("Group cameras, e.g. one group per band member, and cut inside and between groups").clicked() {
+                self.open_group_setup();
             }
         }
 
@@ -364,6 +375,157 @@ impl App {
         }
     }
 
+
+    // ───────── camera groups panel
+    fn groups_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, rect: Rect) {
+        let _ = ctx;
+        fill(ui, rect, 0, PANEL);
+        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, LINE));
+        let head = Rect::from_min_size(rect.min, vec2(rect.width() - 1.0, 52.0));
+        ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, LINE));
+        let (ng, nc) = {
+            let p = &self.ed.as_ref().unwrap().project;
+            (p.groups.len(), p.angles.len())
+        };
+        let title = format!("{ng} group{} · {nc} cam{}", if ng == 1 { "" } else { "s" }, if nc == 1 { "" } else { "s" });
+        label(ui, pos2(head.left() + 16.0, head.center().y), Align2::LEFT_CENTER, &title, bold(13.5), TEXT);
+        let ew = pill_size(ui, "Edit groups", true).x;
+        let er = Rect::from_min_size(pos2(head.right() - 12.0 - ew, head.center().y - 14.0), vec2(ew, 28.0));
+        if pill(ui, Id::new("edit_groups"), er, "Edit groups", false, true, true).clicked() {
+            self.open_group_setup();
+        }
+
+        let list = Rect::from_min_max(pos2(rect.left(), head.bottom()), pos2(rect.right() - 1.0, rect.bottom()));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let mut cut_cam: Option<usize> = None;
+        let mut cut_pick: Option<Pick> = None;
+        let mut open: Option<usize> = None;
+        let mut fold: Option<String> = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+            let top0 = ui.cursor().min.y;
+            let mut y = top0 + 12.0;
+            let ed = self.ed.as_ref().unwrap();
+            let p = &ed.project;
+            let t = ed.t as u64;
+            let level = ed.level();
+            let on_screen = p.pick_at(t);
+            let w = list.width() - 24.0;
+            // one card per group, then the cameras in no group
+            let mut cards: Vec<(Option<usize>, String, Color32, Vec<usize>, String)> = p
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(g, gr)| (Some(g), gr.name.clone(), group_color(gr.color), gr.members.clone(), gr.id.clone()))
+                .collect();
+            let loose: Vec<usize> = (0..p.angles.len()).filter(|&a| p.group_of(a).is_none()).collect();
+            if !loose.is_empty() {
+                cards.push((None, "Not in a group".to_string(), MUTED, loose, "loose".to_string()));
+            }
+            for (gi, name, col, members, key) in cards {
+                let folded = ed.folded.contains(&key);
+                let rows = if folded { 0 } else { members.len() };
+                let card = Rect::from_min_size(pos2(list.left() + 12.0, y), vec2(w, 40.0 + rows as f32 * 28.0 + if rows > 0 { 8.0 } else { 0.0 }));
+                let live_here = gi.map_or(false, |g| on_screen == Some(Pick::Group(g)));
+                let inside = gi.map_or(false, |g| level == Level::Group(g));
+                fill(ui, card, 12, PANEL2);
+                if inside {
+                    ui.painter().rect_stroke(card, egui::CornerRadius::same(12), Stroke::new(2.0, col), egui::StrokeKind::Inside);
+                } else if live_here {
+                    ui.painter().rect_stroke(card, egui::CornerRadius::same(12), Stroke::new(1.5, col), egui::StrokeKind::Inside);
+                } else {
+                    border(ui, card, 12, LINE);
+                }
+                // header: badge, name, count, chevron
+                let hr = Rect::from_min_size(card.min, vec2(card.width() - 30.0, 40.0));
+                let hresp = ui.interact(hr, Id::new(("grp_head", &key)), Sense::click());
+                let b = Rect::from_min_size(pos2(card.left() + 12.0, card.top() + 11.0), vec2(20.0, 18.0));
+                if let Some(g) = gi {
+                    fill(ui, b, 5, col);
+                    label(ui, b.center(), Align2::CENTER_CENTER, &letter(g), bold(11.5), ON_BADGE);
+                }
+                let nx = if gi.is_some() { b.right() + 8.0 } else { card.left() + 12.0 };
+                let count = format!("{} cam{}", members.len(), if members.len() == 1 { "" } else { "s" });
+                let cw = text_w(ui, &count, font(11.5));
+                let nm = ellipsize(ui, &name, bold(13.0), card.right() - 40.0 - cw - nx);
+                label(ui, pos2(nx, b.center().y), Align2::LEFT_CENTER, &nm, bold(13.0), if gi.is_some() { TEXT } else { MUTED });
+                label(ui, pos2(card.right() - 34.0, b.center().y), Align2::RIGHT_CENTER, &count, font(11.5), MUTED);
+                let chev = Rect::from_center_size(pos2(card.right() - 18.0, b.center().y), vec2(20.0, 20.0));
+                let cresp = ui.interact(chev, Id::new(("grp_fold", &key)), Sense::click());
+                label(ui, chev.center(), Align2::CENTER_CENTER, if folded { "›" } else { "⌄" }, bold(13.0), if cresp.hovered() { TEXT } else { MUTED });
+                if cresp.clicked() {
+                    fold = Some(key.clone());
+                }
+                if let Some(g) = gi {
+                    if hresp.double_clicked() {
+                        open = Some(g);
+                    } else if hresp.clicked() {
+                        cut_pick = Some(Pick::Group(g));
+                    }
+                    hresp.on_hover_text("Click to cut to this group. Double-click (or Enter) to cut inside it.");
+                }
+                // camera rows
+                if !folded {
+                    let live_cam = gi.and_then(|g| p.inner_at(g, t));
+                    for (k, &a) in members.iter().enumerate() {
+                        let r = Rect::from_min_size(pos2(card.left() + 8.0, card.top() + 40.0 + k as f32 * 28.0), vec2(card.width() - 16.0, 26.0));
+                        let resp = ui.interact(r, Id::new(("grp_cam", a)), Sense::click());
+                        let live = if gi.is_some() { live_cam == Some(a) } else { on_screen == Some(Pick::Angle(a)) };
+                        if live {
+                            fill(ui, r, 6, alpha(RAISE, 0.6));
+                        } else if resp.hovered() {
+                            fill(ui, r, 6, alpha(RAISE, 0.35));
+                        }
+                        let (badge, bcol) = if gi.is_some() { (format!("{}", k + 1), member_color(col, k)) } else { (letter(a), angle_color(a)) };
+                        let nb = Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 8.0), vec2(18.0, 16.0));
+                        fill(ui, nb, 4, bcol);
+                        label(ui, nb.center(), Align2::CENTER_CENTER, &badge, bold(10.5), ON_BADGE);
+                        let usable = p.usable(a);
+                        let cam = ellipsize(ui, &p.angles[a].name, font(12.5), r.width() - 70.0);
+                        label(ui, pos2(nb.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &cam, font(12.5), if usable { LABEL } else { MUTED });
+                        if live {
+                            label(ui, pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, "live", font(11.0), OK);
+                        } else if !usable {
+                            label(ui, pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, "not synced", font(11.0), WARN);
+                        }
+                        if resp.clicked() && usable {
+                            cut_cam = Some(a);
+                        }
+                    }
+                }
+                y = card.bottom() + 12.0;
+            }
+            y += 4.0;
+            let hint = "Click a group to cut to it, or a camera to cut to it inside its group. Press 1–9 to cut at the level you are on. Enter steps into the group on screen, Esc steps back out.";
+            for l in wrap_lines(ui, hint, font(11.5), list.width() - 36.0, 6) {
+                label(ui, pos2(list.left() + 18.0, y + 8.0), Align2::LEFT_CENTER, &l, font(11.5), HINT);
+                y += 16.0;
+            }
+            ui.allocate_rect(Rect::from_min_max(pos2(list.left(), top0), pos2(list.right(), y + 20.0)), Sense::hover());
+        });
+        if let Some(k) = fold {
+            let ed = self.ed.as_mut().unwrap();
+            if !ed.folded.remove(&k) {
+                ed.folded.insert(k);
+            }
+        }
+        if let Some(g) = open {
+            self.open_group(g);
+        } else if let Some(p) = cut_pick {
+            // from the whole song's point of view
+            let ed = self.ed.as_mut().unwrap();
+            let keep = ed.level;
+            ed.level = Level::Song;
+            self.cut_to_pick(p);
+            let ed = self.ed.as_mut().unwrap();
+            ed.level = keep;
+            ed.sel = ed.shot_at_playhead();
+        } else if let Some(a) = cut_cam {
+            self.cut_to(a);
+            let ed = self.ed.as_mut().unwrap();
+            ed.sel = ed.shot_at_playhead();
+        }
+    }
+
     // ───────── stage
     fn stage_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, rect: Rect) {
         let bar_h = 56.0;
@@ -396,24 +558,56 @@ impl App {
             }
         }
         border(ui, view, 10, alpha(Color32::WHITE, 0.08));
-        // angle viewer: every take in its cell; the live one outlined; click to cut to it here
+        // angle viewer: every take (or, with camera groups, every group) in its cell; the live one
+        // outlined; click to cut to it here; double-click a group to cut inside it
         if self.player.grid && self.player.tex.is_some() {
-            let (cols, rows, cells, live, t) = {
+            let (cols, rows, cells, t, level, grouped, live_pick) = {
                 let ed = self.ed.as_ref().unwrap();
-                let (c, r, cells) = engine::angle_grid(&ed.project);
-                (c, r, cells, ed.project.angle_at(ed.t as u64), ed.t as u64)
+                let level = ed.level();
+                let (c, r, cells) = engine::angle_grid(&ed.project, level);
+                let t = ed.t as u64;
+                let live = match level {
+                    Level::Group(g) => ed.project.inner_at(g, t).map(Pick::Angle),
+                    Level::Song if ed.project.grouped() => ed.project.pick_at(t),
+                    Level::Song => ed.project.angle_at(t).map(Pick::Angle),
+                };
+                (c, r, cells, t, level, ed.project.grouped(), live)
             };
             let (cw, ch) = (view.width() / cols as f32, view.height() / rows as f32);
-            let mut cut: Option<usize> = None;
-            for (k, &i) in cells.iter().enumerate() {
+            let mut cut: Option<Pick> = None;
+            let mut open: Option<usize> = None;
+            for (k, &p) in cells.iter().enumerate() {
                 let cell = Rect::from_min_size(view.min + vec2((k % cols) as f32 * cw, (k / cols) as f32 * ch), vec2(cw, ch)).shrink(1.0);
-                let resp = ui.interact(cell, Id::new(("angle_cell", i)), Sense::click());
-                let (name, covers) = {
-                    let a = &self.ed.as_ref().unwrap().project.angles[i];
-                    (a.name.clone(), a.covers(t))
+                let resp = ui.interact(cell, Id::new(("angle_cell", k, level == Level::Song)), Sense::click());
+                let (badge, col, name, covers, inner) = {
+                    let ed = self.ed.as_ref().unwrap();
+                    let pr = &ed.project;
+                    match p {
+                        Pick::Group(g) => {
+                            let gr = &pr.groups[g];
+                            let live_cam = pr.inner_at(g, t);
+                            let covers = live_cam.map_or(false, |a| pr.angles[a].covers(t));
+                            let inner = live_cam.map(|a| {
+                                let k = gr.members.iter().position(|&m| m == a).unwrap_or(0);
+                                (format!("{}", k + 1), member_color(group_color(gr.color), k), pr.angles[a].name.clone())
+                            });
+                            (letter(g), group_color(gr.color), gr.name.clone(), covers, inner)
+                        }
+                        Pick::Angle(a) => {
+                            let (badge, col) = match level {
+                                Level::Group(g) => {
+                                    let gr = &pr.groups[g];
+                                    let k = gr.members.iter().position(|&m| m == a).unwrap_or(0);
+                                    (format!("{}", k + 1), member_color(group_color(gr.color), k))
+                                }
+                                _ => (letter(a), angle_color(a)),
+                            };
+                            (badge, col, pr.angles[a].name.clone(), pr.angles[a].covers(t), None)
+                        }
+                    }
                 };
-                if live == Some(i) {
-                    ui.painter().rect_stroke(cell, egui::CornerRadius::same(4), Stroke::new(3.0, angle_color(i)), egui::StrokeKind::Inside);
+                if live_pick == Some(p) {
+                    ui.painter().rect_stroke(cell, egui::CornerRadius::same(4), Stroke::new(3.0, col), egui::StrokeKind::Inside);
                 } else if resp.hovered() && covers {
                     ui.painter().rect_stroke(cell, egui::CornerRadius::same(4), Stroke::new(1.5, alpha(Color32::WHITE, 0.6)), egui::StrokeKind::Inside);
                 }
@@ -421,16 +615,43 @@ impl App {
                     label(ui, cell.center(), Align2::CENTER_CENTER, "no footage here", font(11.5), MUTED);
                 }
                 let b = Rect::from_min_size(cell.min + vec2(6.0, 6.0), vec2(20.0, 18.0));
-                fill(ui, b, 5, angle_color(i));
-                label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(11.5), ON_BADGE);
+                fill(ui, b, 5, col);
+                label(ui, b.center(), Align2::CENTER_CENTER, &badge, bold(11.5), ON_BADGE);
                 let nm = ellipsize(ui, &name, bold(11.5), cell.width() - 40.0);
                 label(ui, pos2(b.right() + 6.0, b.center().y), Align2::LEFT_CENTER, &nm, bold(11.5), Color32::WHITE);
-                if resp.clicked() && covers {
-                    cut = Some(i);
+                // a group's cell: which of its cameras is live in its own cut, and how to step in
+                if let Some((nb, ncol, cam)) = inner {
+                    let cam = ellipsize(ui, &cam, font(11.5), (cell.width() - 60.0).max(20.0));
+                    let w = text_w(ui, &cam, font(11.5)) + 36.0;
+                    let chip = Rect::from_min_size(pos2(cell.left() + 6.0, cell.bottom() - 30.0), vec2(w, 24.0));
+                    fill(ui, chip, 6, alpha(Color32::BLACK, 0.62));
+                    let cb = Rect::from_min_size(chip.min + vec2(4.0, 4.0), vec2(18.0, 16.0));
+                    fill(ui, cb, 4, ncol);
+                    label(ui, cb.center(), Align2::CENTER_CENTER, &nb, bold(10.5), ON_BADGE);
+                    label(ui, pos2(cb.right() + 6.0, chip.center().y), Align2::LEFT_CENTER, &cam, font(11.5), Color32::WHITE);
+                    if resp.hovered() {
+                        let hint = "↵ open group";
+                        let hw = text_w(ui, hint, font(10.5)) + 14.0;
+                        let hr = Rect::from_min_size(pos2(cell.right() - 6.0 - hw, cell.top() + 6.0), vec2(hw, 20.0));
+                        fill(ui, hr, 5, alpha(Color32::BLACK, 0.62));
+                        label(ui, hr.center(), Align2::CENTER_CENTER, hint, font(10.5), Color32::WHITE);
+                    }
+                }
+                if resp.double_clicked() {
+                    if let Pick::Group(g) = p {
+                        open = Some(g);
+                    }
+                } else if resp.clicked() && (covers || matches!(p, Pick::Group(_))) {
+                    cut = Some(p);
                 }
             }
-            if let Some(i) = cut {
-                self.cut_to(i);
+            if let Some(g) = open {
+                self.open_group(g);
+            } else if let Some(p) = cut {
+                match p {
+                    Pick::Angle(a) if !grouped => self.cut_to(a),
+                    p => self.cut_to_pick(p),
+                }
             }
         }
         // which camera is on air
@@ -510,16 +731,17 @@ impl App {
 
     pub fn step_shot(&mut self, dir: i32) {
         let Some(ed) = &mut self.ed else { return };
-        let n = ed.project.segs.len() as i32;
+        let shots = ed.shots();
+        let n = shots.len() as i32;
         if n == 0 {
             return;
         }
-        let cur = ed.shot_at_playhead().or(ed.sel).unwrap_or(0) as i32;
+        let cur = (ed.shot_at_playhead().or(ed.sel).unwrap_or(0) as i32).min(n - 1);
         // "previous" first returns to the start of the shot you are in
-        let start = ed.project.segs[cur as usize].start_ms as f64;
+        let start = shots[cur as usize].start_ms as f64;
         let next = if dir < 0 && ed.t - start > 700.0 { cur } else { (cur + dir).clamp(0, n - 1) };
         ed.sel = Some(next as usize);
-        let t = ed.project.segs[next as usize].start_ms as f64;
+        let t = shots[next as usize].start_ms as f64;
         self.player.seek(ed, t);
     }
 }

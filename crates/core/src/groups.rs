@@ -17,7 +17,7 @@ use crate::project::{new_id, Project, Seg, MIN_SEG_MS};
 use serde::{Deserialize, Serialize};
 
 /// What the top cut shows: a camera that is in no group, or a group (whose inner cut picks the camera).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Pick {
     Angle(usize),
@@ -36,6 +36,9 @@ pub struct TopSeg {
 pub struct Group {
     pub id: String,
     pub name: String,
+    /// Index into the app's palette (8 colours).
+    #[serde(default)]
+    pub color: u8,
     /// Camera (angle) indices, in the order they were given.
     pub members: Vec<usize>,
     /// The group's own cut over the whole song; every shot shows one of `members`.
@@ -250,7 +253,9 @@ impl Project {
             });
             let id = keep.map_or_else(|| new_id("g"), |o| o.id.clone());
             let segs = keep.map(|o| o.segs.clone()).unwrap_or_default();
-            self.groups.push(Group { id, name, members: m, segs });
+            // a new group gets the first colour no other group uses
+            let color = keep.map(|o| o.color).unwrap_or_else(|| (0..8u8).find(|c| !self.groups.iter().any(|g| g.color == *c)).unwrap_or(self.groups.len() as u8 % 8));
+            self.groups.push(Group { id, name, color, members: m, segs });
         }
         self.normalize();
     }
@@ -465,6 +470,165 @@ impl Project {
     }
 }
 
+/// Which cut is being edited: the whole song (the main cut between groups and loose cameras, or the
+/// plain shots when there are no groups), or the own cut of one group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Level {
+    #[default]
+    Song,
+    Group(usize),
+}
+
+/// One shot of the cut at some [`Level`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shot {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub pick: Pick,
+}
+
+impl Shot {
+    pub fn len(&self) -> u64 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
+}
+
+impl Project {
+    /// `level`, or the whole song when it names a group that no longer exists.
+    pub fn level_ok(&self, level: Level) -> Level {
+        match level {
+            Level::Group(g) if self.grouped() && g < self.groups.len() => level,
+            _ => Level::Song,
+        }
+    }
+
+    /// The shots of the cut at `level`.
+    pub fn shots(&self, level: Level) -> Vec<Shot> {
+        match self.level_ok(level) {
+            Level::Song if self.grouped() => self.top.iter().map(|t| Shot { start_ms: t.start_ms, end_ms: t.end_ms, pick: t.pick }).collect(),
+            Level::Song => self.segs.iter().map(|s| Shot { start_ms: s.start_ms, end_ms: s.end_ms, pick: Pick::Angle(s.angle) }).collect(),
+            Level::Group(g) => self.groups[g].segs.iter().map(|s| Shot { start_ms: s.start_ms, end_ms: s.end_ms, pick: Pick::Angle(s.angle) }).collect(),
+        }
+    }
+
+    pub fn shot_at(&self, level: Level, t: u64) -> Option<usize> {
+        self.shots(level).iter().position(|s| t >= s.start_ms && t < s.end_ms)
+    }
+
+    /// What can go on screen at `level`, in the order number keys 1–9 pick them: groups then
+    /// loose cameras for the whole song, or a group's cameras inside it.
+    pub fn choices(&self, level: Level) -> Vec<Pick> {
+        match self.level_ok(level) {
+            Level::Song if self.grouped() => {
+                let mut v: Vec<Pick> = (0..self.groups.len()).map(Pick::Group).collect();
+                v.extend((0..self.angles.len()).filter(|&a| self.group_of(a).is_none()).map(Pick::Angle));
+                v
+            }
+            Level::Song => (0..self.angles.len()).map(Pick::Angle).collect(),
+            Level::Group(g) => self.groups[g].members.iter().copied().map(Pick::Angle).collect(),
+        }
+    }
+
+    /// Show `pick` over `[a, b)` at `level`.
+    pub fn set_shot(&mut self, level: Level, a: u64, b: u64, pick: Pick) {
+        match (self.level_ok(level), pick) {
+            (Level::Song, p) if self.grouped() => self.assign_top(a, b, p),
+            (Level::Song, Pick::Angle(x)) => self.assign(a, b, x),
+            (Level::Group(g), Pick::Angle(x)) => self.assign_inner(g, a, b, x),
+            _ => {}
+        }
+    }
+
+    /// Move the cut between shot `i` and `i + 1` at `level` to `t` (kept a sliver away from both
+    /// neighbours' far ends).
+    pub fn move_cut(&mut self, level: Level, i: usize, t: u64) {
+        let level = self.level_ok(level);
+        if level == Level::Song && !self.grouped() {
+            return self.move_end(i, t);
+        }
+        let mut v: Vec<Piece<Pick>> = self.shots(level).iter().map(|s| (s.start_ms, s.end_ms, s.pick)).collect();
+        if i + 1 >= v.len() {
+            return;
+        }
+        let t = t.clamp(v[i].0 + MIN_SEG_MS, v[i + 1].1.saturating_sub(MIN_SEG_MS).max(v[i].0 + MIN_SEG_MS));
+        v[i].1 = t;
+        v[i + 1].0 = t;
+        match level {
+            Level::Song => self.top = to_top(&v),
+            Level::Group(g) => {
+                self.groups[g].segs = v.iter().filter_map(|&(a, b, p)| if let Pick::Angle(x) = p { Some(Seg { start_ms: a, end_ms: b, angle: x }) } else { None }).collect()
+            }
+        }
+        self.segs = self.flatten();
+        self.normalize();
+    }
+
+    /// Remove shot `i` at `level` without removing time: the shot before it (or after it, for the
+    /// first) takes its place.
+    pub fn heal_shot(&mut self, level: Level, i: usize) {
+        let level = self.level_ok(level);
+        if level == Level::Song && !self.grouped() {
+            return self.heal(i);
+        }
+        let v = self.shots(level);
+        if v.len() < 2 || i >= v.len() {
+            return;
+        }
+        let j = if i == 0 { 1 } else { i - 1 };
+        let s = v[i];
+        self.set_shot(level, s.start_ms, s.end_ms, v[j].pick);
+    }
+
+    /// Auto-cut on the bar lines at `level`: between groups and loose cameras for the whole song,
+    /// between a group's cameras inside it. Returns false when nothing could be cut.
+    pub fn bar_cut(&mut self, level: Level, beats: &crate::beats::Beats, bars: usize) -> bool {
+        let level = self.level_ok(level);
+        let len = self.timeline_len();
+        let span_of = |p: &Project, m: &[usize]| -> Option<(u64, u64)> {
+            let u: Vec<(u64, u64)> = m.iter().filter(|&&a| p.usable(a)).map(|&a| p.angles[a].span()).collect();
+            Some((u.iter().map(|s| s.0).min()?, u.iter().map(|s| s.1).max()?))
+        };
+        match level {
+            Level::Song if !self.grouped() => {
+                let sw = crate::beats::first_cut(self, beats, bars);
+                if sw.is_empty() {
+                    return false;
+                }
+                self.from_switches(&sw, &[]);
+            }
+            Level::Song => {
+                let mut choices: Vec<(Pick, (u64, u64))> = Vec::new();
+                for p in self.choices(Level::Song) {
+                    let sp = match p {
+                        Pick::Group(g) => span_of(self, &self.groups[g].members),
+                        Pick::Angle(a) => Some(self.angles[a].span()).filter(|_| self.usable(a)),
+                    };
+                    if let Some(sp) = sp {
+                        choices.push((p, sp));
+                    }
+                }
+                let spans: Vec<(u64, u64)> = choices.iter().map(|c| c.1).collect();
+                let sw: Vec<(u64, Pick)> = crate::beats::cut_on_bars(len, beats, bars, &spans).into_iter().map(|(t, k)| (t, choices[k].0)).collect();
+                if sw.is_empty() {
+                    return false;
+                }
+                self.top_switches(&sw);
+            }
+            Level::Group(g) => {
+                let m: Vec<usize> = self.groups[g].members.iter().copied().filter(|&a| self.usable(a)).collect();
+                let spans: Vec<(u64, u64)> = m.iter().map(|&a| self.angles[a].span()).collect();
+                let sw: Vec<(u64, usize)> = crate::beats::cut_on_bars(len, beats, bars, &spans).into_iter().map(|(t, k)| (t, m[k])).collect();
+                if sw.is_empty() {
+                    return false;
+                }
+                self.inner_switches(g, &sw);
+            }
+        }
+        self.snap_to_frames(crate::timebase::project_fps(self));
+        true
+    }
+}
+
 /// Words in file names that describe the shot, not who is in it.
 const SHOT_WORDS: &[&str] = &[
     "wide", "ws", "closeup", "close", "up", "cu", "ecu", "mcu", "mid", "medium", "ms", "mws", "tight", "long", "shot", "cam", "camera", "angle",
@@ -630,6 +794,48 @@ mod tests {
         p.snap_to_frames(crate::timebase::project_fps(&p));
         assert_eq!(p.top[1].start_ms, 10_000);
         assert_eq!(p.groups[0].segs[1].start_ms, 12_360);
+        assert_eq!(p.segs, p.flatten());
+    }
+
+
+    #[test]
+    fn editing_at_each_level() {
+        let mut p = band();
+        p.set_groups(vec![("Jez".into(), vec![0, 1]), ("Ben".into(), vec![2, 3])]);
+        assert_eq!(p.choices(Level::Song), vec![Pick::Group(0), Pick::Group(1), Pick::Angle(4)]);
+        assert_eq!(p.choices(Level::Group(1)), vec![Pick::Angle(2), Pick::Angle(3)]);
+        assert_eq!(p.level_ok(Level::Group(7)), Level::Song);
+        p.set_shot(Level::Song, 10_000, 30_000, Pick::Group(1));
+        p.set_shot(Level::Group(1), 20_000, 60_000, Pick::Angle(3));
+        assert_eq!(p.shots(Level::Song).len(), 3);
+        assert_eq!(p.shots(Level::Group(1)).len(), 2);
+        // move the main cut at 30 s to 35 s: Ben's own cut shows through further
+        p.move_cut(Level::Song, 1, 35_000);
+        assert_eq!(p.angle_at(33_000), Some(3));
+        // move Ben's own cut at 20 s to 25 s
+        p.move_cut(Level::Group(1), 0, 25_000);
+        assert_eq!(p.angle_at(22_000), Some(2));
+        assert_eq!(p.angle_at(26_000), Some(3));
+        // delete Ben's shot on the main cut: the wide takes it back
+        let i = p.shot_at(Level::Song, 15_000).unwrap();
+        p.heal_shot(Level::Song, i);
+        assert!(p.segs.iter().all(|s| s.angle == 4));
+        assert_eq!(p.inner_at(1, 30_000), Some(3), "Ben's own cut is kept");
+        // colours: each group its own
+        assert_ne!(p.groups[0].color, p.groups[1].color);
+    }
+
+    #[test]
+    fn auto_cut_at_each_level() {
+        let mut p = band();
+        p.set_groups(vec![("Jez".into(), vec![0, 1]), ("Ben".into(), vec![2, 3])]);
+        let d: Vec<u64> = (0..30).map(|i| i * 2_000).collect();
+        let b = crate::beats::Beats { bpm: 120.0, beats_ms: d.clone(), downbeats_ms: d, confidence: 1.0 };
+        assert!(p.bar_cut(Level::Song, &b, 1));
+        let picks: std::collections::HashSet<_> = p.top.iter().map(|t| t.pick).collect();
+        assert_eq!(picks.len(), 3, "both groups and the loose wide: {:?}", p.top);
+        assert!(p.bar_cut(Level::Group(0), &b, 2));
+        assert!(p.groups[0].segs.len() > 5);
         assert_eq!(p.segs, p.flatten());
     }
 
