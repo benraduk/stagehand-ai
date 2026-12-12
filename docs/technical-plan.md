@@ -36,7 +36,7 @@ collaboration, colour grading, a Windows launch.
 | The other repos bring audio-to-video sync. | **No.** Stem-Sync expects pre-aligned files, the director skill is a montage tool, vedit has no multicam or sync. EditAI is the only one with real sync. | Sync comes from EditAI's GCC-PHAT, extended for music (ambiguity, drift, coverage). Donors bring music analysis, cut policy and director knowledge. |
 | EditAI's sync confidence is enough. | **No** for music: a chorus-only take matches two choruses equally and still scores "trusted" (spike). | Peak-ratio ambiguity test and a manual pick. |
 | EditAI builds on Mac. | Core tests pass on Linux (21/21). The Mac app could not be built here. | First M1 task on Ben's Mac: build and smoke-test (steps in the audit). |
-| Licence is open. | This repo is **GPL-3.0**. | Decision for Ben before code lands (recommend Apache-2.0 or MIT). |
+| Licence is open. | The repo was created **GPL-3.0**. | Ben chose **Apache-2.0** (12 Dec 2026). |
 
 ## 3. Architecture
 
@@ -261,7 +261,7 @@ Mac when a milestone needs it.
 
 ## 12. Decisions needed from Ben
 
-1. Licence: keep GPL-3.0 or switch to Apache-2.0/MIT (recommended) before code lands.
+1. ~~Licence~~: decided, Apache-2.0 (12 Dec 2026).
 2. Test material: is the old Final Cut project (FCPXML export plus media) available, and can a few
    takes be shared into the dev workflow? It is the M1 ground truth.
 3. Final output target for the MVP: 4K H.264/HEVC MP4 only, or ProRes too?
