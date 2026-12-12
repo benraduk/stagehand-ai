@@ -182,9 +182,13 @@ impl App {
         // ── claude
         section_title(ui, pos2(x, y), "Claude");
         y += 22.0;
-        let transcribed = self.ed.as_ref().unwrap().project.transcribed;
-        let busy = self.ed.as_ref().unwrap().transcribing.is_some();
-        let msg = if transcribed {
+        let music = self.ed.as_ref().unwrap().project.has_master();
+        // music projects need no transcript: Claude reads the song's bars instead
+        let transcribed = music || self.ed.as_ref().unwrap().project.transcribed;
+        let busy = !music && self.ed.as_ref().unwrap().transcribing.is_some();
+        let msg = if music {
+            "Claude can read the song's bars, see each take and cut between them on the beat. Say: “Cut my open Stagehand music video.”"
+        } else if transcribed {
             "Connected cameras, a transcript and stills: Claude can read the show, see each camera and cut it. Say: “Edit my open Stagehand project.”"
         } else if busy {
             "The transcript is being made. Claude needs it to follow who is talking."

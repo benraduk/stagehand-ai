@@ -27,7 +27,11 @@ Music videos: a project can have a master track (the mastered song). Then the so
 camera take is synced to it. Use create_music_project with the song and the camera files, then get_sync_report. A take marked \
 ambiguous matches more than one place in the song (usually a repeated chorus) and is hidden until someone picks: ask the user, or \
 pick with set_sync if the take's file name or notes make it clear. A failed take has no usable match; set_sync with offset_s \
-places it by hand. Re-run sync_to_master after adding files; takes set by hand are kept.";
+places it by hand. Re-run sync_to_master after adding files; takes set by hand are kept. Cutting a music video: the edit always \
+runs the whole song and nothing is ever removed (no `remove`, no remove_silences); you only choose which take is on screen. Call \
+get_song for the tempo and the numbered bars, and which bars each take covers. Cut on bar lines (switch with `bar`), usually every \
+1-4 bars, faster in choruses and slower in verses; get_frames shows what each take looks like. auto_cut gives a first pass on the \
+bar lines (`bars` per shot) to refine with set_edit. Cuts land on frame boundaries of the output.";
 
 fn tools() -> Value {
     json!([
@@ -71,6 +75,11 @@ fn tools() -> Value {
         }}
       },
       {
+        "name": "get_song",
+        "description": "Music projects: the song's tempo (BPM), its bars numbered from 1 with the time each starts, and which bars each take covers. Use bar numbers in set_edit.",
+        "inputSchema": {"type":"object","properties":{"project":{"type":"string"}}}
+      },
+      {
         "name": "get_transcript",
         "description": "The transcript, one line per sentence: `id m:ss text`. A `⏸1.2s` marks a pause before the sentence (often a change of speaker). Ask for a time range; a whole episode is long.",
         "inputSchema": {"type":"object","properties":{
@@ -103,12 +112,13 @@ fn tools() -> Value {
       },
       {
         "name": "set_edit",
-        "description": "Replace the camera choices for the whole timeline. `switches` are points where the picture changes to a camera and stays until the next point (the first should be at 0). `remove` ripple-deletes ranges (dead air, retakes). Gaps the user already cut stay cut unless `reset` is true. The result appears live in the app as one undoable step.",
+        "description": "Replace the camera choices for the whole timeline. `switches` are points where the picture changes to a camera and stays until the next point (the first should be at 0). `remove` ripple-deletes ranges (dead air, retakes; not allowed in music projects, where the edit is always the whole song). Gaps the user already cut stay cut unless `reset` is true. The result appears live in the app as one undoable step.",
         "inputSchema": {"type":"object","required":["switches"],"properties":{
           "project":{"type":"string"},
           "switches":{"type":"array","items":{"type":"object","required":["angle"],"properties":{
             "at_s":{"type":"number","description":"Seconds on the timeline."},
             "sentence":{"type":"integer","description":"Sentence id to cut at its start (alternative to at_s)."},
+            "bar":{"type":"integer","description":"Music projects: bar number (from get_song) to cut at its first beat (alternative to at_s)."},
             "angle":{"type":"string","description":"Letter (A, B...) or name."}
           }}},
           "remove":{"type":"array","items":{"type":"object","properties":{
@@ -121,9 +131,10 @@ fn tools() -> Value {
       },
       {
         "name": "auto_cut",
-        "description": "Offline first pass: rotate through the cameras, cutting on sentence starts with shots between min_s and max_s. Good as a base to refine with set_edit.",
+        "description": "Offline first pass: rotate through the cameras, cutting on sentence starts with shots between min_s and max_s. In music projects it cuts on bar lines instead, every `bars` bars, picking the take that covers each stretch best. Good as a base to refine with set_edit.",
         "inputSchema": {"type":"object","properties":{
           "project":{"type":"string"},
+          "bars":{"type":"integer","description":"Music projects: bars per shot (default 2)."},
           "min_s":{"type":"number","description":"Shortest shot (default 3.5)."},
           "max_s":{"type":"number","description":"Longest shot (default 9)."},
           "angles":{"type":"array","items":{"type":"string"},"description":"Cameras to use (default all)."}
@@ -131,7 +142,7 @@ fn tools() -> Value {
       },
       {
         "name": "remove_silences",
-        "description": "Ripple-delete pauses longer than min_ms from the current edit, keeping a little air around speech. Keeps your camera choices.",
+        "description": "Ripple-delete pauses longer than min_ms from the current edit, keeping a little air around speech. Keeps your camera choices. Not for music projects.",
         "inputSchema": {"type":"object","properties":{"project":{"type":"string"},"min_ms":{"type":"integer","description":"Shortest pause to remove (default 700)."}}}
       }
     ])
@@ -140,9 +151,9 @@ fn tools() -> Value {
 fn prompts() -> Value {
     json!([{
       "name": "edit_video",
-      "description": "Cut the open Stagehand project between its cameras.",
+      "description": "Cut the open Stagehand project between its cameras (or a music video between its takes, on the beat).",
       "arguments": [
-        {"name":"style","description":"e.g. fast and punchy, calm interview, podcast","required":false}
+        {"name":"style","description":"e.g. fast and punchy, calm interview, podcast, slow and moody","required":false}
       ]
     }])
 }
@@ -209,6 +220,40 @@ fn angle_ref(p: &Project, v: &str) -> Result<usize, String> {
     Err(format!("Unknown camera \"{v}\". Cameras: {}", list.join(", ")))
 }
 
+fn song_beats(l: &Loaded) -> Result<crate::beats::Beats, String> {
+    if !l.p.has_master() {
+        return Err("This is not a music project (no master track).".into());
+    }
+    master_project::load_beats(&l.dir).filter(|b| !b.downbeats_ms.is_empty()).ok_or_else(|| "The song's beats are not analysed yet: call sync_to_master first.".into())
+}
+
+/// Bar number (from 1) to the time its first beat starts.
+fn bar_ms(b: &crate::beats::Beats, n: u64) -> Result<u64, String> {
+    if n == 0 {
+        return Err("Bars are numbered from 1.".into());
+    }
+    b.downbeats_ms.get(n as usize - 1).copied().ok_or_else(|| format!("The song has {} bars; there is no bar {n}.", b.downbeats_ms.len()))
+}
+
+/// Where `t` sits in the song: "bar 5" on a bar line, "bar 5 beat 3" on a beat, else "in bar 5".
+fn bar_pos(b: &crate::beats::Beats, t: u64) -> String {
+    const NEAR: u64 = 45;
+    let k = b.downbeats_ms.partition_point(|&d| d <= t + NEAR);
+    if k == 0 {
+        return "before bar 1".into();
+    }
+    let d = b.downbeats_ms[k - 1];
+    if t.abs_diff(d) <= NEAR {
+        return format!("bar {k}");
+    }
+    let next = b.downbeats_ms.get(k).copied().unwrap_or(u64::MAX);
+    let beats: Vec<u64> = b.beats_ms.iter().copied().filter(|&x| x >= d.saturating_sub(NEAR) && x < next.saturating_sub(NEAR)).collect();
+    match beats.iter().position(|&x| t.abs_diff(x) <= NEAR) {
+        Some(i) => format!("bar {k} beat {}", i + 1),
+        None => format!("in bar {k}"),
+    }
+}
+
 fn secs(v: &Value, k: &str) -> Option<u64> {
     v.get(k).and_then(Value::as_f64).map(|s| (s.max(0.0) * 1000.0).round() as u64)
 }
@@ -246,16 +291,23 @@ fn tool_project(args: &Value) -> Result<Value, String> {
     let l = load(args)?;
     let p = &l.p;
     let mut s = format!(
-        "\"{}\" · {} cameras · timeline {} · edit {} in {} shots · transcript {}\n",
+        "\"{}\" · {} cameras · timeline {} · edit {} in {} shots{}\n",
         p.title,
         p.angles.len(),
         fmt_ts(p.timeline_len()),
         fmt_ts(p.out_len()),
         p.segs.len(),
-        if p.transcribed { "ready" } else { "still being made" }
+        if p.has_master() {
+            ""
+        } else if p.transcribed {
+            " · transcript ready"
+        } else {
+            " · transcript still being made"
+        }
     );
     if let Some(m) = &p.master {
-        s.push_str(&format!("Master track (the song, the only sound): {} · {}\n", m.path, ts(m.duration_ms)));
+        let tempo = master_project::load_beats(&l.dir).map(|b| format!(" · {:.0} BPM, {} bars (get_song)", b.bpm, b.downbeats_ms.len())).unwrap_or_default();
+        s.push_str(&format!("Master track (the song, the only sound): {} · {}{tempo}\n", m.path, ts(m.duration_ms)));
     }
     for (i, a) in p.angles.iter().enumerate() {
         s.push_str(&format!(
@@ -334,6 +386,36 @@ fn tool_set_sync(args: &Value) -> Result<Value, String> {
     let r = master_project::current_report(&l.dir, &l.p)?;
     store::write_json(&master_project::report_file(&l.dir), &r)?;
     Ok(text_result(format!("{} now starts at {} on the song (set by hand).", letter(i), master_project::clock(off))))
+}
+
+fn tool_song(args: &Value) -> Result<Value, String> {
+    let l = load(args)?;
+    let b = song_beats(&l)?;
+    let p = &l.p;
+    let len = p.timeline_len();
+    let n = b.downbeats_ms.len();
+    let mut s = format!("{:.1} BPM, {} bars (4/4 assumed), song {}", b.bpm, n, ts(len));
+    if b.confidence < 0.3 {
+        s.push_str(" · the pulse is weak, so bar lines may be off: check with the user before cutting tightly on them");
+    }
+    s.push_str("\nBars (number start):\n");
+    for (i, d) in b.downbeats_ms.iter().enumerate() {
+        s.push_str(&format!("{} {}", i + 1, ts(*d)));
+        s.push_str(if (i + 1) % 8 == 0 || i + 1 == n { "\n" } else { "  " });
+    }
+    s.push_str("Takes:\n");
+    for (i, a) in p.angles.iter().enumerate() {
+        if !p.usable(i) {
+            s.push_str(&format!("{}  {}  not placed on the song (hidden)\n", letter(i), a.name));
+            continue;
+        }
+        let (a0, a1) = a.span();
+        let first = b.downbeats_ms.partition_point(|&d| d < a0) + 1;
+        let last = b.downbeats_ms.partition_point(|&d| d < a1);
+        let bars = if first <= last { format!("bars {first}–{last}") } else { "less than a bar".into() };
+        s.push_str(&format!("{}  {}  {}–{}  {bars}{}\n", letter(i), a.name, ts(a0), ts(a1.min(len)), if a.note.is_empty() { String::new() } else { format!("  · {}", a.note) }));
+    }
+    Ok(text_result(s))
 }
 
 fn tool_transcript(args: &Value) -> Result<Value, String> {
@@ -433,13 +515,15 @@ fn tool_note(args: &Value) -> Result<Value, String> {
 fn tool_get_edit(args: &Value) -> Result<Value, String> {
     let l = load(args)?;
     let p = &l.p;
+    let beats = if p.has_master() { master_project::load_beats(&l.dir) } else { None };
     let mut s = format!("{} shots, {} long\n", p.segs.len(), fmt_ts(p.out_len()));
     for (n, g) in p.segs.iter().enumerate() {
         if n >= 300 {
             s.push_str(&format!("… {} more shots\n", p.segs.len() - n));
             break;
         }
-        s.push_str(&format!("{n}  {}–{}  {}\n", ts(g.start_ms), ts(g.end_ms), letter(g.angle)));
+        let at = beats.as_ref().map(|b| format!("  ({})", bar_pos(b, g.start_ms))).unwrap_or_default();
+        s.push_str(&format!("{n}  {}–{}  {}{at}\n", ts(g.start_ms), ts(g.end_ms), letter(g.angle)));
     }
     let gp = gaps(p);
     if !gp.is_empty() {
@@ -463,7 +547,12 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
     let need_talk = |v: &Value| v.get("sentence").is_some() || v.get("from_sentence").is_some() || v.get("to_sentence").is_some();
     let sw_in = args.get("switches").and_then(Value::as_array).ok_or("switches is required")?;
     let rm_in: Vec<Value> = args.get("remove").and_then(Value::as_array).cloned().unwrap_or_default();
+    let music = l.p.has_master();
+    if music && !rm_in.is_empty() {
+        return Err("Music projects never remove time: the edit always runs the whole song. Only choose which take is on screen.".into());
+    }
     let tk = if sw_in.iter().chain(rm_in.iter()).any(need_talk) { Some(talk(&l)?) } else { None };
+    let bt = if sw_in.iter().any(|v| v.get("bar").is_some()) { Some(song_beats(&l)?) } else { None };
     let sent_t0 = |id: u64| -> Result<u64, String> {
         tk.as_ref().and_then(|t| t.sents.get(id as usize)).map(|s| s.t0 as u64).ok_or_else(|| format!("No sentence {id}."))
     };
@@ -473,10 +562,14 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
     let mut switches = Vec::new();
     for s in sw_in {
         let a = angle_ref(&l.p, s.get("angle").and_then(Value::as_str).unwrap_or(""))?;
-        let t = match (secs(s, "at_s"), s.get("sentence").and_then(Value::as_u64)) {
-            (Some(t), _) => t,
-            (None, Some(id)) => sent_t0(id)?,
-            _ => return Err("Each switch needs at_s or sentence.".into()),
+        if music && !l.p.usable(a) {
+            return Err(format!("Take {} is not placed on the song yet (ambiguous or failed sync): place it with set_sync first.", letter(a)));
+        }
+        let t = match (secs(s, "at_s"), s.get("sentence").and_then(Value::as_u64), s.get("bar").and_then(Value::as_u64)) {
+            (Some(t), _, _) => t,
+            (None, Some(id), _) => sent_t0(id)?,
+            (None, None, Some(n)) => bar_ms(bt.as_ref().ok_or("no beats")?, n)?,
+            _ => return Err(if music { "Each switch needs at_s or bar." } else { "Each switch needs at_s or sentence." }.into()),
         };
         switches.push((t, a));
     }
@@ -497,11 +590,14 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
         };
         removes.push((a, b));
     }
-    if !args.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+    if !music && !args.get("reset").and_then(Value::as_bool).unwrap_or(false) {
         removes.extend(gaps(&l.p));
     }
     let mut p = l.p.clone();
     p.from_switches(&switches, &removes);
+    if music {
+        p.snap_to_frames(crate::timebase::project_fps(&p));
+    }
     if p.segs.is_empty() {
         return Err("That would leave nothing in the edit.".into());
     }
@@ -511,6 +607,18 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
 
 fn tool_auto_cut(args: &Value) -> Result<Value, String> {
     let l = load(args)?;
+    if l.p.has_master() {
+        let b = song_beats(&l)?;
+        let bars = args.get("bars").and_then(Value::as_u64).unwrap_or(2).clamp(1, 16) as usize;
+        let sw = crate::beats::first_cut(&l.p, &b, bars);
+        if sw.is_empty() {
+            return Err("No takes are placed on the song yet.".into());
+        }
+        let mut p = l.p.clone();
+        p.from_switches(&sw, &[]);
+        p.snap_to_frames(crate::timebase::project_fps(&p));
+        return Ok(text_result(publish(&l, &p, &format!("Cut on the bar lines, every {bars} bars"))?));
+    }
     let mut o = autocut::Opts::default();
     if let Some(v) = secs(args, "min_s") {
         o.min_ms = v.max(1000);
@@ -538,6 +646,9 @@ fn tool_auto_cut(args: &Value) -> Result<Value, String> {
 
 fn tool_silences(args: &Value) -> Result<Value, String> {
     let l = load(args)?;
+    if l.p.has_master() {
+        return Err("Music projects never remove time: the edit always runs the whole song.".into());
+    }
     let min_ms = args.get("min_ms").and_then(Value::as_u64).unwrap_or(700).max(300);
     let a = &l.p.angles[l.p.audio.min(l.p.angles.len() - 1)];
     let wave = store::load_wave(&l.dir, &a.id).ok_or("The audio has not been analysed yet.")?;
@@ -566,6 +677,7 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "sync_to_master" => tool_sync_master(args),
         "get_sync_report" => tool_sync_report(args),
         "set_sync" => tool_set_sync(args),
+        "get_song" => tool_song(args),
         "get_transcript" => tool_transcript(args),
         "get_frames" => tool_frames(args),
         "set_angle_note" => tool_note(args),
@@ -606,7 +718,12 @@ pub fn handle(msg: &Value) -> Option<Value> {
         "prompts/list" => ok(json!({"prompts": prompts()})),
         "prompts/get" => {
             let a = params.get("arguments").cloned().unwrap_or(json!({}));
-            let mut t = String::from("Edit my open Stagehand project between its cameras: get_project, read the transcript, look at a few frames, then set_edit. Cut to the speaker, use the wide for transitions, keep shots over two seconds, and remove dead air. Keep your reply brief.");
+            let music = store::resolve(None).ok().and_then(|d| store::load_project(&d).ok()).is_some_and(|p| p.has_master());
+            let mut t = String::from(if music {
+                "Cut my open Stagehand music video between its takes: get_project, get_song for the bars, look at a few frames of each take, then set_edit with switches on bar lines. Change shot every 1-4 bars, faster in the choruses, and never leave a take on screen where it has no footage. Keep your reply brief."
+            } else {
+                "Edit my open Stagehand project between its cameras: get_project, read the transcript, look at a few frames, then set_edit. Cut to the speaker, use the wide for transitions, keep shots over two seconds, and remove dead air. Keep your reply brief."
+            });
             if let Some(s) = a.get("style").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 t.push_str(&format!(" Style: {s}."));
             }
@@ -668,7 +785,7 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let r = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 14);
     }
 
     /// Tests that point STAGEHAND_HOME somewhere run one at a time.
@@ -715,6 +832,65 @@ mod tests {
 
         let t = call_tool("sync_to_master", &q)["content"][0]["text"].as_str().unwrap().to_string();
         assert!(t.contains("manual"), "hand placement survives a re-sync: {t}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cutting_a_music_video_on_bars() {
+        let _g = HOME.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::project::{Master, SyncStatus};
+        let tmp = std::env::temp_dir().join(format!("sh-mcp-bars-{}", new_id("")));
+        std::env::set_var("STAGEHAND_HOME", &tmp);
+        let dir = tmp.join("song.stagehand");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mk = |n: &str, off: i64, st: SyncStatus| Angle { id: new_id("a"), name: n.into(), path: "/x.mov".into(), duration_ms: 20_000, width: 1920, height: 1080, fps: 25.0, has_audio: true, offset_ms: off, sync_status: st, ..Default::default() };
+        let mut p = Project {
+            id: "m1".into(),
+            title: "Song".into(),
+            master: Some(Master { path: "/song.wav".into(), duration_ms: 20_000, ..Default::default() }),
+            angles: vec![mk("Wide", 0, SyncStatus::Confident), mk("Close", 4_000, SyncStatus::Confident), mk("Chorus", 0, SyncStatus::Ambiguous)],
+            ..Default::default()
+        };
+        p.reset_edit(0);
+        store::save_project(&dir, &p).unwrap();
+        // 120 BPM from 0.5 s: a beat every 500 ms, a bar every 2 s
+        let beats: Vec<u64> = (0..39).map(|i| 500 + i * 500).collect();
+        let b = crate::beats::Beats { bpm: 120.0, downbeats_ms: beats.iter().copied().step_by(4).collect(), beats_ms: beats, confidence: 0.9 };
+        store::write_json(&master_project::beats_file(&dir), &b).unwrap();
+        let q = json!({"project": dir});
+        let text = |r: Value| r["content"][0]["text"].as_str().unwrap_or_default().to_string();
+
+        let t = text(call_tool("get_project", &q));
+        assert!(t.contains("120 BPM, 10 bars") && !t.contains("transcript"), "{t}");
+        let t = text(call_tool("get_song", &q));
+        assert!(t.starts_with("120.0 BPM, 10 bars"), "{t}");
+        assert!(t.contains("1 0:00.5") && t.contains("10 0:18.5"), "{t}");
+        assert!(t.contains("B  Close  0:04.0–0:20.0  bars 3–10"), "{t}");
+        assert!(t.contains("C  Chorus  not placed"), "{t}");
+
+        // switches on bars; time is never removed
+        let r = call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A"},{"bar":3,"angle":"B"},{"bar":5,"angle":"A"}]}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let s = store::load_suggestion(&dir).segs;
+        let cuts: Vec<(u64, u64, usize)> = s.iter().map(|g| (g.start_ms, g.end_ms, g.angle)).collect();
+        assert_eq!(cuts, vec![(0, 4_520, 0), (4_520, 8_520, 1), (8_520, 20_000, 0)], "bar 3 = 4.5 s, on the nearest 25 fps frame");
+        assert_eq!(call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A"}], "remove":[{"from_s":1,"to_s":2}]}))["isError"], true);
+        assert_eq!(call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"C"}]}))["isError"], true, "unplaced take");
+        assert_eq!(call_tool("set_edit", &json!({"project": dir, "switches":[{"bar":11,"angle":"A"}]}))["isError"], true);
+        assert_eq!(call_tool("remove_silences", &q)["isError"], true);
+
+        let r = call_tool("auto_cut", &json!({"project": dir, "bars": 1}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let s = store::load_suggestion(&dir).segs;
+        assert_eq!((s.first().unwrap().start_ms, s.last().unwrap().end_ms), (0, 20_000), "whole song");
+        assert!(s.iter().all(|g| g.angle != 2), "the ambiguous take stays off screen");
+
+        // the app picks the suggestion up; get_edit reads the project, so apply it the way the app does
+        let mut p = store::load_project(&dir).unwrap();
+        p.segs = s;
+        store::save_project(&dir, &p).unwrap();
+        let t = text(call_tool("get_edit", &q));
+        assert!(t.contains("(bar 2)") || t.contains("(bar 3)"), "{t}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
