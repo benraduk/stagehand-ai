@@ -8,7 +8,7 @@
 use crate::autocut;
 use crate::master_project;
 use crate::probe;
-use crate::project::{letter, new_id, Project};
+use crate::project::{letter, new_id, Pick, Project};
 use crate::store;
 use crate::transcript::{fmt_ts, join, sentences, Sentence, Word};
 use serde_json::{json, Value};
@@ -31,7 +31,11 @@ places it by hand. Re-run sync_to_master after adding files; takes set by hand a
 runs the whole song and nothing is ever removed (no `remove`, no remove_silences); you only choose which take is on screen. Call \
 get_song for the tempo and the numbered bars, and which bars each take covers. Cut on bar lines (switch with `bar`), usually every \
 1-4 bars, faster in choruses and slower in verses; get_frames shows what each take looks like. auto_cut gives a first pass on the \
-bar lines (`bars` per shot) to refine with set_edit. Cuts land on frame boundaries of the output.";
+bar lines (`bars` per shot) to refine with set_edit. Cuts land on frame boundaries of the output. \
+Camera groups (nested multicam): set_groups bundles takes, usually one group per band member (suggest: true guesses them from \
+file names). Each group has its own cut over the whole song that keeps running while the group is off screen; the main cut \
+switches between groups and loose takes. set_edit and auto_cut with `group` cut inside one group; without it they cut the main \
+edit, where `angle` may name a group. get_edit shows both levels.";
 
 fn tools() -> Value {
     json!([
@@ -107,7 +111,7 @@ fn tools() -> Value {
       },
       {
         "name": "get_edit",
-        "description": "The current edit as shots: `n  start-end  camera`, plus removed gaps. Use before revising so you build on what the user did by hand.",
+        "description": "The current edit as shots: `n  start-end  camera`, plus removed gaps. With camera groups, also the main cut and each group's own cut. Use before revising so you build on what the user did by hand.",
         "inputSchema": {"type":"object","properties":{"project":{"type":"string"}}}
       },
       {
@@ -119,8 +123,9 @@ fn tools() -> Value {
             "at_s":{"type":"number","description":"Seconds on the timeline."},
             "sentence":{"type":"integer","description":"Sentence id to cut at its start (alternative to at_s)."},
             "bar":{"type":"integer","description":"Music projects: bar number (from get_song) to cut at its first beat (alternative to at_s)."},
-            "angle":{"type":"string","description":"Letter (A, B...) or name."}
+            "angle":{"type":"string","description":"Letter (A, B...) or name. With camera groups: also a group name on the main cut."}
           }}},
+          "group":{"type":"string","description":"Camera groups: cut inside this group (its own cut over the whole song) instead of the main cut."},
           "remove":{"type":"array","items":{"type":"object","properties":{
             "from_s":{"type":"number"},"to_s":{"type":"number"},
             "from_sentence":{"type":"integer"},"to_sentence":{"type":"integer"}
@@ -135,9 +140,22 @@ fn tools() -> Value {
         "inputSchema": {"type":"object","properties":{
           "project":{"type":"string"},
           "bars":{"type":"integer","description":"Music projects: bars per shot (default 2)."},
+          "group":{"type":"string","description":"Camera groups: cut inside this group instead of the main cut."},
           "min_s":{"type":"number","description":"Shortest shot (default 3.5)."},
           "max_s":{"type":"number","description":"Longest shot (default 9)."},
           "angles":{"type":"array","items":{"type":"string"},"description":"Cameras to use (default all)."}
+        }}
+      },
+      {
+        "name": "set_groups",
+        "description": "Music projects: group takes, e.g. one group per band member. A take is in one group at most. The picture does not change; afterwards the main cut switches between groups and loose takes, and each group has its own cut. `suggest: true` groups takes by the person named in their file names. An empty `groups` list removes all groups.",
+        "inputSchema": {"type":"object","properties":{
+          "project":{"type":"string"},
+          "groups":{"type":"array","items":{"type":"object","required":["name","takes"],"properties":{
+            "name":{"type":"string"},
+            "takes":{"type":"array","items":{"type":"string"},"description":"Take letters or names."}
+          }}},
+          "suggest":{"type":"boolean","description":"Group by the names in the file names instead of `groups`."}
         }}
       },
       {
@@ -202,6 +220,41 @@ fn ts(ms: u64) -> String {
 }
 
 /// Letter, name, or 1-based number to an angle index.
+/// A camera group by name or number (1-based).
+fn group_ref(p: &Project, v: &str) -> Result<usize, String> {
+    let q = v.trim().to_lowercase();
+    if let Some(g) = p.groups.iter().position(|g| g.name.to_lowercase() == q) {
+        return Ok(g);
+    }
+    if let Ok(n) = q.parse::<usize>() {
+        if n >= 1 && n <= p.groups.len() {
+            return Ok(n - 1);
+        }
+    }
+    let list: Vec<&str> = p.groups.iter().map(|g| g.name.as_str()).collect();
+    Err(if list.is_empty() { "This project has no camera groups (set_groups makes them).".to_string() } else { format!("Unknown group \"{v}\". Groups: {}", list.join(", ")) })
+}
+
+/// A main-cut choice: a group name, or a take (which stands for its group when it is in one).
+fn pick_ref(p: &Project, v: &str) -> Result<(Pick, Option<usize>), String> {
+    if let Some(g) = p.groups.iter().position(|g| g.name.eq_ignore_ascii_case(v.trim())) {
+        return Ok((Pick::Group(g), None));
+    }
+    let a = angle_ref(p, v)?;
+    Ok((p.pick_of(a), Some(a)))
+}
+
+fn pick_name(p: &Project, k: Pick) -> String {
+    match k {
+        Pick::Angle(a) => letter(a),
+        Pick::Group(g) => p.groups.get(g).map_or("?".into(), |g| format!("[{}]", g.name)),
+    }
+}
+
+fn takes_text(_p: &Project, m: &[usize]) -> String {
+    m.iter().map(|&a| letter(a)).collect::<Vec<_>>().join(" ")
+}
+
 fn angle_ref(p: &Project, v: &str) -> Result<usize, String> {
     let q = v.trim();
     let ql = q.to_lowercase();
@@ -339,6 +392,10 @@ fn tool_project(args: &Value) -> Result<Value, String> {
             if !p.has_master() && a.sync_score > 0.0 && a.sync_score < crate::sync::GOOD_SCORE && !a.sync_manual { "  · sync is uncertain" } else { "" },
             if a.note.is_empty() { String::new() } else { format!("  · {}", a.note) }
         ));
+    }
+    if p.grouped() {
+        let g: Vec<String> = p.groups.iter().map(|g| format!("{} ({})", g.name, takes_text(p, &g.members))).collect();
+        s.push_str(&format!("Camera groups: {} (get_edit shows each group's cut)\n", g.join(", ")));
     }
     Ok(text_result(s))
 }
@@ -529,6 +586,23 @@ fn tool_get_edit(args: &Value) -> Result<Value, String> {
         let at = beats.as_ref().map(|b| format!("  ({})", bar_pos(b, g.start_ms))).unwrap_or_default();
         s.push_str(&format!("{n}  {}–{}  {}{at}\n", ts(g.start_ms), ts(g.end_ms), letter(g.angle)));
     }
+    if p.grouped() {
+        s.push_str("\nCamera groups:\n");
+        for (g, gr) in p.groups.iter().enumerate() {
+            s.push_str(&format!("{}. {}: takes {}\n", g + 1, gr.name, takes_text(p, &gr.members)));
+        }
+        s.push_str("Main cut:\n");
+        for t in &p.top {
+            let at = beats.as_ref().map(|b| format!("  ({})", bar_pos(b, t.start_ms))).unwrap_or_default();
+            s.push_str(&format!("  {}–{}  {}{at}\n", ts(t.start_ms), ts(t.end_ms), pick_name(p, t.pick)));
+        }
+        for gr in &p.groups {
+            s.push_str(&format!("{}'s own cut (keeps running off screen):\n", gr.name));
+            for x in &gr.segs {
+                s.push_str(&format!("  {}–{}  {}\n", ts(x.start_ms), ts(x.end_ms), letter(x.angle)));
+            }
+        }
+    }
     let gp = gaps(p);
     if !gp.is_empty() {
         s.push_str("removed: ");
@@ -542,7 +616,8 @@ fn tool_get_edit(args: &Value) -> Result<Value, String> {
 fn publish(l: &Loaded, p: &Project, note: &str) -> Result<String, String> {
     let prev = store::load_suggestion(&l.dir);
     let rev = prev.rev.max(l.p.applied_rev) + 1;
-    store::save_suggestion(&l.dir, &store::Suggestion { rev, segs: p.segs.clone(), note: note.to_string() })?;
+    let (groups, top) = if p.has_master() { (Some(p.groups.clone()), p.top.clone()) } else { (None, Vec::new()) };
+    store::save_suggestion(&l.dir, &store::Suggestion { rev, segs: p.segs.clone(), note: note.to_string(), groups, top })?;
     Ok(format!("Saved: {} shots, {} long (was {}). It appears in Stagehand now; the user can undo with ⌘Z.", p.segs.len(), fmt_ts(p.out_len()), fmt_ts(l.p.out_len())))
 }
 
@@ -563,10 +638,25 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
     let sent_t1 = |id: u64| -> Result<u64, String> {
         tk.as_ref().and_then(|t| t.sents.get(id as usize)).map(|s| s.t1 as u64).ok_or_else(|| format!("No sentence {id}."))
     };
+    let in_group = match args.get("group").and_then(Value::as_str) {
+        Some(g) if music => Some(group_ref(&l.p, g)?),
+        Some(_) => return Err("Camera groups are for music projects.".into()),
+        None => None,
+    };
     let mut switches = Vec::new();
+    let mut picks: Vec<(u64, Pick, Option<usize>)> = Vec::new();
+    let grouped = l.p.grouped() && in_group.is_none();
     for s in sw_in {
-        let a = angle_ref(&l.p, s.get("angle").and_then(Value::as_str).unwrap_or(""))?;
-        if music && !l.p.usable(a) {
+        let name = s.get("angle").and_then(Value::as_str).unwrap_or("");
+        let (pk, a) = if grouped { pick_ref(&l.p, name)? } else { (Pick::Angle(0), Some(angle_ref(&l.p, name)?)) };
+        let a_or_group = a;
+        let a = a.unwrap_or(usize::MAX);
+        if let Some(g) = in_group {
+            if !l.p.groups[g].members.contains(&a) {
+                return Err(format!("Take {} is not in {} (its takes: {}).", letter(a), l.p.groups[g].name, takes_text(&l.p, &l.p.groups[g].members)));
+            }
+        }
+        if music && a_or_group.is_some() && !l.p.usable(a) {
             return Err(format!("Take {} is not placed on the song yet (ambiguous or failed sync): place it with set_sync first.", letter(a)));
         }
         let t = match (secs(s, "at_s"), s.get("sentence").and_then(Value::as_u64), s.get("bar").and_then(Value::as_u64)) {
@@ -576,6 +666,7 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
             _ => return Err(if music { "Each switch needs at_s or bar." } else { "Each switch needs at_s or sentence." }.into()),
         };
         switches.push((t, a));
+        picks.push((t, pk, a_or_group));
     }
     if switches.is_empty() {
         return Err("Give at least one switch.".into());
@@ -598,7 +689,24 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
         removes.extend(gaps(&l.p));
     }
     let mut p = l.p.clone();
-    p.from_switches(&switches, &removes);
+    if let Some(g) = in_group {
+        p.inner_switches(g, &switches);
+    } else if grouped {
+        // the main cut; a take named here also becomes its group's own pick for that stretch
+        let sw: Vec<(u64, Pick)> = picks.iter().map(|x| (x.0, x.1)).collect();
+        p.top_switches(&sw);
+        let mut sorted = picks.clone();
+        sorted.sort_by_key(|x| x.0);
+        let len = p.timeline_len();
+        for (i, &(t, pk, a)) in sorted.iter().enumerate() {
+            if let (Pick::Group(g), Some(a)) = (pk, a) {
+                let e = sorted.get(i + 1).map_or(len, |n| n.0);
+                p.assign_inner(g, if i == 0 { 0 } else { t }, e, a);
+            }
+        }
+    } else {
+        p.from_switches(&switches, &removes);
+    }
     if music {
         p.snap_to_frames(crate::timebase::project_fps(&p));
     }
@@ -614,14 +722,50 @@ fn tool_auto_cut(args: &Value) -> Result<Value, String> {
     if l.p.has_master() {
         let b = song_beats(&l)?;
         let bars = args.get("bars").and_then(Value::as_u64).unwrap_or(2).clamp(1, 16) as usize;
-        let sw = crate::beats::first_cut(&l.p, &b, bars);
-        if sw.is_empty() {
-            return Err("No takes are placed on the song yet.".into());
-        }
-        let mut p = l.p.clone();
-        p.from_switches(&sw, &[]);
+        let p0 = &l.p;
+        let len = p0.timeline_len();
+        let span_of = |m: &[usize]| -> Option<(u64, u64)> {
+            let u: Vec<(u64, u64)> = m.iter().filter(|&&a| p0.usable(a)).map(|&a| p0.angles[a].span()).collect();
+            Some((u.iter().map(|s| s.0).min()?, u.iter().map(|s| s.1).max()?))
+        };
+        let mut p = p0.clone();
+        let what = if let Some(gname) = args.get("group").and_then(Value::as_str) {
+            let g = group_ref(p0, gname)?;
+            let m: Vec<usize> = p0.groups[g].members.iter().copied().filter(|&a| p0.usable(a)).collect();
+            let spans: Vec<(u64, u64)> = m.iter().map(|&a| p0.angles[a].span()).collect();
+            let sw: Vec<(u64, usize)> = crate::beats::cut_on_bars(len, &b, bars, &spans).into_iter().map(|(t, k)| (t, m[k])).collect();
+            if sw.is_empty() {
+                return Err(format!("No takes in {} are placed on the song yet.", p0.groups[g].name));
+            }
+            p.inner_switches(g, &sw);
+            format!("Cut inside {} on the bar lines, every {bars} bars", p0.groups[g].name)
+        } else if p0.grouped() {
+            let mut choices: Vec<(Pick, (u64, u64))> = Vec::new();
+            for (g, gr) in p0.groups.iter().enumerate() {
+                if let Some(sp) = span_of(&gr.members) {
+                    choices.push((Pick::Group(g), sp));
+                }
+            }
+            for a in (0..p0.angles.len()).filter(|&a| p0.usable(a) && p0.group_of(a).is_none()) {
+                choices.push((Pick::Angle(a), p0.angles[a].span()));
+            }
+            let spans: Vec<(u64, u64)> = choices.iter().map(|c| c.1).collect();
+            let sw: Vec<(u64, Pick)> = crate::beats::cut_on_bars(len, &b, bars, &spans).into_iter().map(|(t, k)| (t, choices[k].0)).collect();
+            if sw.is_empty() {
+                return Err("No takes are placed on the song yet.".into());
+            }
+            p.top_switches(&sw);
+            format!("Cut between the groups on the bar lines, every {bars} bars")
+        } else {
+            let sw = crate::beats::first_cut(p0, &b, bars);
+            if sw.is_empty() {
+                return Err("No takes are placed on the song yet.".into());
+            }
+            p.from_switches(&sw, &[]);
+            format!("Cut on the bar lines, every {bars} bars")
+        };
         p.snap_to_frames(crate::timebase::project_fps(&p));
-        return Ok(text_result(publish(&l, &p, &format!("Cut on the bar lines, every {bars} bars"))?));
+        return Ok(text_result(publish(&l, &p, &what)?));
     }
     let mut o = autocut::Opts::default();
     if let Some(v) = secs(args, "min_s") {
@@ -646,6 +790,50 @@ fn tool_auto_cut(args: &Value) -> Result<Value, String> {
     let mut p = l.p.clone();
     p.from_switches(&sw, &gaps(&l.p));
     Ok(text_result(publish(&l, &p, "Auto-cut")?))
+}
+
+fn tool_set_groups(args: &Value) -> Result<Value, String> {
+    let l = load(args)?;
+    if !l.p.has_master() {
+        return Err("Camera groups are for music projects.".into());
+    }
+    let groups: Vec<(String, Vec<usize>)> = if args.get("suggest").and_then(Value::as_bool).unwrap_or(false) {
+        let names: Vec<String> = l.p.angles.iter().map(|a| file_name(&a.path, &a.name)).collect();
+        let g = crate::groups::suggest_groups(&names);
+        if g.is_empty() {
+            return Err("No two takes share a person's name in their file names. Pass `groups` instead.".into());
+        }
+        g
+    } else {
+        let arr = args.get("groups").and_then(Value::as_array).ok_or("Give `groups` (an empty list removes them) or suggest: true.")?;
+        let mut out = Vec::new();
+        for g in arr {
+            let name = g.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                return Err("Every group needs a name.".into());
+            }
+            let mut m = Vec::new();
+            for t in g.get("takes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                m.push(angle_ref(&l.p, t)?);
+            }
+            out.push((name, m));
+        }
+        out
+    };
+    let mut p = l.p.clone();
+    p.set_groups(groups);
+    let summary = if p.groups.is_empty() {
+        "No camera groups.".to_string()
+    } else {
+        p.groups.iter().map(|g| format!("{}: {}", g.name, takes_text(&p, &g.members))).collect::<Vec<_>>().join("; ")
+    };
+    let note = if p.groups.is_empty() { "Camera groups removed" } else { "Cameras grouped" };
+    Ok(text_result(format!("{summary}. {}", publish(&l, &p, note)?)))
+}
+
+/// The file name a take came from (what people name their cameras by), else its display name.
+fn file_name(path: &str, name: &str) -> String {
+    Path::new(path).file_name().and_then(|f| f.to_str()).filter(|f| !f.is_empty()).map_or_else(|| name.to_string(), str::to_string)
 }
 
 fn tool_silences(args: &Value) -> Result<Value, String> {
@@ -689,6 +877,7 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "set_edit" => tool_set_edit(args),
         "auto_cut" => tool_auto_cut(args),
         "remove_silences" => tool_silences(args),
+        "set_groups" => tool_set_groups(args),
         _ => Err(format!("unknown tool {name}")),
     };
     r.unwrap_or_else(error_result)
@@ -789,7 +978,7 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let r = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 15);
     }
 
     /// Tests that point STAGEHAND_HOME somewhere run one at a time.
@@ -937,6 +1126,83 @@ mod tests {
         store::save_project(&dir, &p).unwrap();
         let t = text(call_tool("get_edit", &q));
         assert!(t.contains("(bar 2)") || t.contains("(bar 3)"), "{t}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cutting_inside_and_between_camera_groups() {
+        let _g = HOME.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::project::{Master, SyncStatus};
+        let tmp = std::env::temp_dir().join(format!("sh-mcp-groups-{}", new_id("")));
+        std::env::set_var("STAGEHAND_HOME", &tmp);
+        let dir = tmp.join("band.stagehand");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mk = |n: &str| Angle { id: new_id("a"), name: n.into(), path: format!("/f/{n}.mov"), duration_ms: 20_000, width: 1920, height: 1080, fps: 25.0, has_audio: true, sync_status: SyncStatus::Confident, ..Default::default() };
+        let mut p = Project {
+            id: "b1".into(),
+            title: "Band".into(),
+            master: Some(Master { path: "/song.wav".into(), duration_ms: 20_000, ..Default::default() }),
+            angles: vec![mk("Closeup - Jezza Direct"), mk("Wide - Jezza"), mk("Closeup - Ben Bass"), mk("Side - Ben"), mk("Stage wide")],
+            ..Default::default()
+        };
+        p.reset_edit(4);
+        store::save_project(&dir, &p).unwrap();
+        let beats: Vec<u64> = (0..39).map(|i| 500 + i * 500).collect();
+        let b = crate::beats::Beats { bpm: 120.0, downbeats_ms: beats.iter().copied().step_by(4).collect(), beats_ms: beats, confidence: 0.9 };
+        store::write_json(&master_project::beats_file(&dir), &b).unwrap();
+        let text = |r: Value| r["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        // the app applies each suggestion; do the same here so the next tool sees it
+        let apply = || {
+            let s = store::load_suggestion(&dir);
+            let mut p = store::load_project(&dir).unwrap();
+            if let Some(g) = s.groups {
+                p.groups = g;
+                p.top = s.top;
+            }
+            p.segs = s.segs;
+            p.normalize();
+            store::save_project(&dir, &p).unwrap();
+            p
+        };
+
+        let t = text(call_tool("set_groups", &json!({"project": dir, "suggest": true})));
+        assert!(t.starts_with("Jezza: A B; Ben: C D."), "{t}");
+        let p = apply();
+        assert_eq!(p.groups.len(), 2);
+        assert!(p.segs.iter().all(|s| s.angle == 4), "grouping keeps the picture");
+
+        // inside Ben's group: C, then D from bar 3; Ben is off screen so the picture is unchanged
+        let r = call_tool("set_edit", &json!({"project": dir, "group": "Ben", "switches":[{"at_s":0,"angle":"C"},{"bar":3,"angle":"D"}]}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let p = apply();
+        assert_eq!(p.inner_at(1, 6_000), Some(3));
+        assert!(p.segs.iter().all(|s| s.angle == 4));
+        assert_eq!(call_tool("set_edit", &json!({"project": dir, "group": "Ben", "switches":[{"at_s":0,"angle":"A"}]}))["isError"], true, "A is Jezza's");
+
+        // main cut: the wide, then Ben's group from bar 2, then Jezza's close-up from bar 5
+        let r = call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"E"},{"bar":2,"angle":"Ben"},{"bar":5,"angle":"A"}]}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let p = apply();
+        let cuts: Vec<(u64, usize)> = p.segs.iter().map(|s| (s.start_ms, s.angle)).collect();
+        assert_eq!(cuts, vec![(0, 4), (2_520, 2), (4_520, 3), (8_520, 0)], "Ben's own cut to D at bar 3 shows through");
+        let t = text(call_tool("get_edit", &json!({"project": dir})));
+        assert!(t.contains("Main cut:") && t.contains("[Ben]") && t.contains("Ben's own cut"), "{t}");
+
+        // auto-cut between the groups, then inside one
+        let r = call_tool("auto_cut", &json!({"project": dir, "bars": 1}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let p = apply();
+        assert!(p.top.len() > 3 && p.top.iter().all(|t| t.pick != crate::project::Pick::Angle(0)), "{:?}", p.top);
+        let r = call_tool("auto_cut", &json!({"project": dir, "bars": 1, "group": "Jezza"}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let p = apply();
+        assert!(p.groups[0].segs.len() > 3);
+        assert_eq!(p.segs, p.flatten());
+
+        // ungroup
+        call_tool("set_groups", &json!({"project": dir, "groups": []}));
+        let p = apply();
+        assert!(p.groups.is_empty() && p.top.is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

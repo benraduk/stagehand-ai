@@ -178,6 +178,11 @@ pub struct Suggestion {
     pub segs: Vec<Seg>,
     #[serde(default)]
     pub note: String,
+    /// Music projects: the camera groups that go with `segs` (None: leave the project's alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<crate::project::Group>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<crate::project::TopSeg>,
 }
 pub fn load_suggestion(dir: &Path) -> Suggestion {
     read_json(&dir.join("suggestions.json")).unwrap_or_default()

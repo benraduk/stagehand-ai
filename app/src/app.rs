@@ -668,6 +668,11 @@ impl App {
             if sug.rev > ed.project.applied_rev && !sug.segs.is_empty() {
                 let n = sug.segs.len();
                 ed.commit(|p| {
+                    // camera groups come with the shots, so the main cut and each group's own cut match them
+                    if let Some(g) = sug.groups {
+                        p.groups = g;
+                        p.top = sug.top;
+                    }
                     p.segs = sug.segs;
                     p.applied_rev = sug.rev;
                 });
