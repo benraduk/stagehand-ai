@@ -278,7 +278,15 @@ mod tests {
         assert_eq!(rep.takes[1].status, SyncStatus::Confident, "{:?}", rep.takes[1]);
         assert!((rep.takes[1].offset_ms - 10_000).abs() <= 1, "{:?}", rep.takes[1]);
         assert_eq!(rep.takes[2].status, SyncStatus::Failed, "{:?}", rep.takes[2]);
-        assert_eq!(load_report(&pdir).unwrap(), rep, "sync.json written");
+        // compare as JSON: a float's last digit can change on the round trip
+        let as_json = |r: &SyncReport| serde_json::to_value(r).unwrap();
+        let saved = load_report(&pdir).expect("sync.json written");
+        assert_eq!(saved.takes.len(), rep.takes.len());
+        for (a, b) in saved.takes.iter().zip(&rep.takes) {
+            assert_eq!((a.status, a.offset_ms, &a.coverage), (b.status, b.offset_ms, &b.coverage));
+            assert!((a.drift_ppm - b.drift_ppm).abs() < 1e-9);
+        }
+        assert_eq!(as_json(&saved)["master"], as_json(&rep)["master"]);
         let saved = store::load_project(&pdir).unwrap();
         assert_eq!(saved.angles[1].offset_ms, rep.takes[1].offset_ms);
         assert!(saved.plan().video.iter().all(|v| v.angle != 2), "the failed take is never shown");
