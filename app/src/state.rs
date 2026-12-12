@@ -62,6 +62,12 @@ pub struct Editor {
     pub thumbs: HashMap<(String, u64), TextureHandle>,
     pub thumb_miss: HashSet<(String, u64)>,
     pub previews: Option<f32>,
+    /// 720p proxies being made: overall progress.
+    pub proxies: Option<f32>,
+    /// Play takes from their proxies while editing (export always uses the originals).
+    pub use_proxies: bool,
+    /// Per take: its proxy file, once ready.
+    pub proxy_files: Vec<Option<String>>,
     pub transcribing: Option<(String, f32)>,
     pub syncing: Option<f32>,
     pub export: ExportState,
@@ -82,6 +88,11 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// The proxies the preview should play from (none when switched off).
+    pub fn preview_videos(&self) -> &[Option<String>] {
+        if self.use_proxies { &self.proxy_files[..] } else { &[] }
+    }
+
     pub fn new(dir: PathBuf, project: Project, words: Vec<Word>, waves: Vec<Option<Vec<u8>>>) -> Self {
         let sents = sentences(&words);
         let plan = project.plan();
@@ -108,6 +119,9 @@ impl Editor {
             thumbs: HashMap::new(),
             thumb_miss: HashSet::new(),
             previews: None,
+            proxies: None,
+            use_proxies: true,
+            proxy_files: Vec::new(),
             transcribing: None,
             syncing: None,
             export: ExportState::default(),

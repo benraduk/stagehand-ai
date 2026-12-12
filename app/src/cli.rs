@@ -1,4 +1,5 @@
-//! Headless commands: `Stagehand import a.mp4 b.mp4 ...`, `Stagehand info [project]`, `Stagehand export [project]`.
+//! Headless commands: `Stagehand import a.mp4 b.mp4 ...`, `Stagehand info [project]`, `Stagehand export [project]`,
+//! `Stagehand proxies [project] [--all]`.
 //! The same code the app runs, usable from a terminal or a script.
 
 use crate::engine::{self, Emit, ImportOpts};
@@ -14,8 +15,9 @@ pub fn run(args: &[String]) -> Option<i32> {
         "import" => Some(import(&args[1..])),
         "export" => Some(export(args.get(1).map(String::as_str))),
         "info" => Some(info(args.get(1).map(String::as_str))),
+        "proxies" => Some(proxies(&args[1..])),
         "--help" | "-h" | "help" => {
-            println!("Stagehand [import <video>... [--no-transcribe] | info [project] | export [project]]");
+            println!("Stagehand [import <video>... [--no-transcribe] | info [project] | export [project] | proxies [project] [--all]]");
             Some(0)
         }
         _ => None,
@@ -125,4 +127,28 @@ fn export(which: Option<&str>) -> i32 {
             1
         }
     }
+}
+
+/// Make the 720p editing proxies now (takes over 720p, or every take with `--all`) and list them.
+fn proxies(args: &[String]) -> i32 {
+    let all = args.iter().any(|a| a == "--all");
+    let which = args.iter().find(|a| !a.starts_with("--")).map(String::as_str);
+    let (dir, p) = match load(which) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = engine::make_proxies(&dir, &p.angles, all, &|_| false) {
+        eprintln!("error: {e}");
+        return 1;
+    }
+    for (i, a) in p.angles.iter().enumerate() {
+        let f = engine::proxy_file(&dir, a);
+        if f.exists() {
+            println!("{}\t{}\t{}", letter(i), a.path, f.display());
+        }
+    }
+    0
 }

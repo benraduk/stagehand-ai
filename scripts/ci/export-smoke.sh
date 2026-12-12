@@ -38,3 +38,22 @@ assert abs(snd[0] - 6.0) < 0.1, f"the whole 6 s song plays, got {snd[0]}"
 assert vid and abs(max(vid) - 6.0) < 0.1, f"the picture runs the whole song (black where no take), got {vid}"
 print("export smoke test: ok")
 PY
+
+# 720p editing proxies keep the original's timing exactly
+"$app" proxies "$t/proj" --all | tee "$t/proxies.txt"
+proxy="$(cut -f3 "$t/proxies.txt" | head -1)"
+test -s "$proxy"
+python3 "$root/scripts/ci/mp4_tracks.py" "$root/crates/core/fixtures/take-aac.mov" > "$t/orig.txt"
+python3 "$root/scripts/ci/mp4_tracks.py" "$proxy" | tee "$t/proxy.txt"
+python3 - "$t/orig.txt" "$t/proxy.txt" <<'PY'
+import sys
+def vid(p):
+    return [float(s) for k, s in (l.split() for l in open(p) if l.strip()) if k == "vide"]
+o, p = vid(sys.argv[1]), vid(sys.argv[2])
+assert len(p) == 1, f"one picture track in the proxy, got {p}"
+assert abs(p[0] - o[0]) < 0.05, f"proxy runs as long as the original: {p[0]} vs {o[0]}"
+print("proxy smoke test: ok")
+PY
+# the export ignores proxies: it still reads the original files
+out2="$("$app" export "$t/proj" | tail -1)"
+test -s "$out2"

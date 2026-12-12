@@ -460,7 +460,73 @@ pub fn out_fps(proj: &Project) -> Fps {
 }
 
 /// The JSON the native layer builds its composition from.
-pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps) -> String {
+// ───────── proxies
+
+/// Takes bigger than this on their long edge get a 720p proxy for editing.
+pub const PROXY_EDGE: u32 = 1280;
+
+pub fn proxy_file(dir: &Path, a: &Angle) -> PathBuf {
+    dir.join("proxies").join(format!("{}.mp4", a.id))
+}
+
+pub fn wants_proxy(a: &Angle) -> bool {
+    a.width.max(a.height) > PROXY_EDGE
+}
+
+/// For each take, the proxy to play its picture from while editing, if one is ready.
+pub fn ready_proxies(dir: &Path, proj: &Project) -> Vec<Option<String>> {
+    proj.angles.iter().map(|a| Some(proxy_file(dir, a)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())).collect()
+}
+
+/// Make 720p proxies, one take at a time (they share the hardware encoder). Only takes larger
+/// than 720p unless `all`. A proxy is written beside its final name and renamed when complete, so
+/// a half-made file is never played. `progress` gets 0..100 overall and returns true to stop.
+pub fn make_proxies(dir: &Path, angles: &[Angle], all: bool, progress: &(dyn Fn(f64) -> bool + Sync)) -> Result<usize, String> {
+    let todo: Vec<&Angle> = angles.iter().filter(|a| (all || wants_proxy(a)) && !proxy_file(dir, a).exists() && Path::new(&a.path).exists()).collect();
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dir.join("proxies")).map_err(|e| e.to_string())?;
+    let n = todo.len() as f64;
+    let mut made = 0;
+    for (k, a) in todo.iter().enumerate() {
+        let out = proxy_file(dir, a);
+        let part = out.with_extension("part.mp4");
+        let r = native::proxy(&a.path, &part.to_string_lossy(), &|p| progress((k as f64 + p / 100.0) / n * 100.0));
+        match r {
+            Ok(()) => {
+                std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+                made += 1;
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                if e == "cancelled" {
+                    return Err(e);
+                }
+                // one unreadable take should not stop the others; it just plays from the original
+                eprintln!("proxy for {} failed: {e}", a.name);
+            }
+        }
+    }
+    progress(100.0);
+    Ok(made)
+}
+
+fn files_json(proj: &Project, videos: &[Option<String>]) -> Vec<Value> {
+    proj.angles
+        .iter()
+        .enumerate()
+        .map(|(i, a)| match videos.get(i).cloned().flatten() {
+            // picture from the proxy, sound (if any) still from the original
+            Some(v) => json!({"path": a.path, "video": v}),
+            None => json!({"path": a.path}),
+        })
+        .collect()
+}
+
+/// The composition the player or exporter builds. `videos` are proxies to show the picture from
+/// (see [`ready_proxies`]); pass `&[]` to use the original files, as export always does.
+pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos: &[Option<String>]) -> String {
     let plan = proj.plan();
     // the native layer only knows a list of files: the master track goes after the cameras
     let master_index = proj.angles.len();
@@ -468,7 +534,7 @@ pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps) -> String {
         let angle = if s.angle == stagehand_core::project::MASTER { master_index } else { s.angle };
         json!({"out": s.out_ms, "src": s.src_ms, "len": s.len_ms, "angle": angle})
     };
-    let mut files: Vec<Value> = proj.angles.iter().map(|a| json!({"path": a.path})).collect();
+    let mut files = files_json(proj, videos);
     if let Some(m) = &proj.master {
         files.push(json!({"path": m.path}));
     }
@@ -516,11 +582,11 @@ pub fn grid_key(proj: &Project) -> u64 {
 
 /// The angle viewer's composition: every placed take in its own cell, playing over the song.
 /// Output time is song time.
-pub fn grid_plan_json(proj: &Project, width: u32, height: u32, fps: Fps) -> String {
+pub fn grid_plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos: &[Option<String>]) -> String {
     let len = proj.timeline_len();
     let (cols, rows, cells) = angle_grid(proj);
     let master_index = proj.angles.len();
-    let mut files: Vec<Value> = proj.angles.iter().map(|a| json!({"path": a.path})).collect();
+    let mut files = files_json(proj, videos);
     let mut audio = Vec::new();
     if let Some(m) = &proj.master {
         files.push(json!({"path": m.path}));
@@ -575,6 +641,7 @@ pub fn export_edit(proj: &Project, progress: &(dyn Fn(f64) -> bool + Sync)) -> R
     };
     let (w, h) = frame_size(proj, h);
     let file = unique_file(Path::new(&out_dir), &slug(&proj.title));
-    native::export(&plan_json(proj, w, h, out_fps(proj)), &file.to_string_lossy(), &proj.export.codec, progress)?;
+    // always the original files, never the proxies
+    native::export(&plan_json(proj, w, h, out_fps(proj), &[]), &file.to_string_lossy(), &proj.export.codec, progress)?;
     Ok(file.to_string_lossy().into_owned())
 }

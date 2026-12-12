@@ -4,6 +4,7 @@
 #import <ImageIO/ImageIO.h>
 #import <CoreVideo/CoreVideo.h>
 #include <math.h>
+#include <unistd.h>
 #include "editainative.h"
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -157,7 +158,102 @@ char *ea_thumbs(const char *path, int step_ms, int out_h, const char *out_dir, e
     }
 }
 
-// ---------------------------------------------------------------- the composition
+// ---------------------------------------------------------------- proxies
+
+// A 720p H.264 copy of a take's picture for editing (no sound: sound always comes from the
+// original or the song). Read and re-encoded frame by frame, so every frame keeps its time: a moment
+// in the original is the same moment in the proxy. The bitrate follows the picture size and frame
+// rate (about 0.1 bit per pixel, ~2.8 Mbps at 720p30) and is an average, so simple shots come out
+// smaller; a keyframe every second keeps scrubbing quick.
+char *ea_proxy(const char *path, const char *out_c, ea_progress cb, void *ud) {
+    @autoreleasepool {
+        AVURLAsset *a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]] options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+        AVAssetTrack *vt = [[a tracksWithMediaType:AVMediaTypeVideo] firstObject];
+        if (!vt) return dup_str(@"no picture in this file");
+        CGSize nat = vt.naturalSize;
+        double longE = MAX(nat.width, nat.height), shortE = MIN(nat.width, nat.height);
+        if (longE < 2 || shortE < 2) return dup_str(@"this picture has no size");
+        double sc = MIN(1.0, MIN(1280.0 / longE, 720.0 / shortE));
+        int w = MAX(2, (int)llround(nat.width * sc) & ~1), h = MAX(2, (int)llround(nat.height * sc) & ~1);
+        double fps = vt.nominalFrameRate > 1 ? vt.nominalFrameRate : 30.0;
+        double bitrate = MIN(8e6, MAX(5e5, w * (double)h * fps * 0.1));
+
+        NSError *e = nil;
+        AVAssetReader *r = [AVAssetReader assetReaderWithAsset:a error:&e];
+        if (!r) return dup_str(e.localizedDescription ?: @"cannot read this file");
+        AVAssetReaderTrackOutput *ro = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:vt outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)}];
+        ro.alwaysCopiesSampleData = NO;
+        if (![r canAddOutput:ro]) return dup_str(@"cannot decode this file");
+        [r addOutput:ro];
+
+        NSURL *outURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:out_c]];
+        [[NSFileManager defaultManager] removeItemAtURL:outURL error:nil];
+        AVAssetWriter *wr = [AVAssetWriter assetWriterWithURL:outURL fileType:AVFileTypeMPEG4 error:&e];
+        if (!wr) return dup_str(e.localizedDescription ?: @"cannot write the proxy");
+        NSDictionary *vs = @{
+            AVVideoCodecKey: AVVideoCodecTypeH264,
+            AVVideoWidthKey: @(w),
+            AVVideoHeightKey: @(h),
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
+            AVVideoCompressionPropertiesKey: @{
+                AVVideoAverageBitRateKey: @(bitrate),
+                AVVideoExpectedSourceFrameRateKey: @(fps),
+                AVVideoMaxKeyFrameIntervalKey: @(MAX(1, (int)lround(fps))),
+                AVVideoMaxKeyFrameIntervalDurationKey: @1.0,
+                AVVideoAllowFrameReorderingKey: @NO,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            },
+        };
+        AVAssetWriterInput *wi = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vs];
+        wi.transform = vt.preferredTransform; // a portrait phone take stays portrait
+        wi.expectsMediaDataInRealTime = NO;
+        if (![wr canAddInput:wi]) return dup_str(@"cannot encode the proxy");
+        [wr addInput:wi];
+        if (![r startReading]) return dup_str(r.error.localizedDescription ?: @"cannot read this file");
+        if (![wr startWriting]) { [r cancelReading]; return dup_str(wr.error.localizedDescription ?: @"cannot write the proxy"); }
+        // frames keep their own times from zero, so a gap before the first frame stays a gap
+        [wr startSessionAtSourceTime:kCMTimeZero];
+
+        double dur = MAX(0.001, CMTimeGetSeconds(a.duration));
+        BOOL cancelled = NO, failed = NO;
+        long count = 0;
+        for (;;) {
+            while (!wi.isReadyForMoreMediaData && wr.status == AVAssetWriterStatusWriting) usleep(2000);
+            if (wr.status != AVAssetWriterStatusWriting) { failed = YES; break; }
+            CMSampleBufferRef sb = [ro copyNextSampleBuffer];
+            if (!sb) break;
+            double t = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb));
+            BOOL ok = [wi appendSampleBuffer:sb];
+            CFRelease(sb);
+            if (!ok) { failed = YES; break; }
+            if (cb && ++count % 12 == 0 && cb(MIN(99.0, t / dur * 100.0), ud)) { cancelled = YES; break; }
+        }
+        if (cancelled || failed || r.status == AVAssetReaderStatusFailed) {
+            NSString *why = cancelled ? @"cancelled" : (wr.error.localizedDescription ?: r.error.localizedDescription ?: @"proxy failed");
+            [r cancelReading];
+            [wr cancelWriting];
+            [[NSFileManager defaultManager] removeItemAtURL:outURL error:nil];
+            return dup_str(why);
+        }
+        [wi markAsFinished];
+        [wr endSessionAtSourceTime:a.duration];
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [wr finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (wr.status != AVAssetWriterStatusCompleted) {
+            [[NSFileManager defaultManager] removeItemAtURL:outURL error:nil];
+            return dup_str(wr.error.localizedDescription ?: @"proxy failed");
+        }
+        if (cb) cb(100.0, ud);
+        return NULL;
+    }
+}
+
+// Where a take's picture comes from: its 720p proxy while editing, if the plan names one.
+static const char *video_path(NSDictionary *file) {
+    id v = file[@"video"];
+    return [([v isKindOfClass:[NSString class]] ? v : file[@"path"]) UTF8String];
+}
 
 static CMTime ms_time(double ms) { return CMTimeMake((int64_t)llround(ms), 1000); }
 
@@ -205,7 +301,7 @@ static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, 
     for (NSDictionary *s in video) {
         int ai = [s[@"angle"] intValue];
         if (ai < 0 || ai >= (int)angles.count) continue;
-        AVAssetTrack *src = [[open_asset([angles[ai][@"path"] UTF8String]) tracksWithMediaType:AVMediaTypeVideo] firstObject];
+        AVAssetTrack *src = [[open_asset(video_path(angles[ai])) tracksWithMediaType:AVMediaTypeVideo] firstObject];
         if (!src) continue;
         if (!filler) filler = src;
         int col = 0, row = 0;
@@ -266,7 +362,7 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
     for (NSDictionary *s in video) {
         int ai = [s[@"angle"] intValue];
         if (ai < 0 || ai >= (int)angles.count) continue;
-        AVURLAsset *asset = open_asset([angles[ai][@"path"] UTF8String]);
+        AVURLAsset *asset = open_asset(video_path(angles[ai]));
         AVAssetTrack *src = [[asset tracksWithMediaType:AVMediaTypeVideo] firstObject];
         if (!src) return [NSString stringWithFormat:@"camera %d cannot be read (moved or deleted?)", ai + 1];
         if (!filler) filler = src;

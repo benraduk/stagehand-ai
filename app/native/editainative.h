@@ -17,6 +17,7 @@ float *ea_decode_audio(const char *path, size_t *n_samples, ea_progress cb, void
 char *ea_thumbs(const char *path, int step_ms, int out_h, const char *out_dir, ea_progress cb, void *ud);
 
 // Render the edit described by `plan` (JSON, see plan.rs) to an MP4. NULL on success, else an error string.
+char *ea_proxy(const char *path, const char *out_path, ea_progress cb, void *ud);
 char *ea_export(const char *plan, const char *out_path, const char *codec, ea_progress cb, void *ud);
 
 void ea_trim_edit_menu(void);

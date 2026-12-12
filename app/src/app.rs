@@ -63,6 +63,8 @@ pub struct App {
     pub toast: Option<(String, Instant)>,
     pub claude_seen: Option<u64>,
     pub cancel_import: Arc<AtomicBool>,
+    /// Stops the open project's proxy encoding (set when it closes).
+    pub cancel_proxies: Arc<AtomicBool>,
     pub cancel_export: Arc<AtomicBool>,
     last_poll: Instant,
     sug_mtime: Option<std::time::SystemTime>,
@@ -94,6 +96,7 @@ impl App {
             toast: None,
             claude_seen: None,
             cancel_import: Arc::new(AtomicBool::new(false)),
+            cancel_proxies: Arc::new(AtomicBool::new(false)),
             cancel_export: Arc::new(AtomicBool::new(false)),
             last_poll: Instant::now(),
             sug_mtime: None,
@@ -168,8 +171,11 @@ impl App {
         let mut ed = Editor::new(dir.clone(), project, words, waves);
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
         ed.beats = stagehand_core::master_project::load_beats(&dir);
+        ed.proxy_files = engine::ready_proxies(&dir, &ed.project);
         self.player.close();
+        self.cancel_proxies.store(true, Ordering::Relaxed);
         self.ed = Some(ed);
+        self.ensure_proxies(ctx);
         self.sug_mtime = None;
         self.sync_mtime = std::fs::metadata(stagehand_core::master_project::report_file(&dir)).and_then(|m| m.modified()).ok();
         self.poll_files();
@@ -179,7 +185,43 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Make 720p proxies in the background for takes bigger than that which have none yet.
+    pub fn ensure_proxies(&mut self, ctx: &egui::Context) {
+        let Some(ed) = &mut self.ed else { return };
+        if ed.proxies.is_some() {
+            return;
+        }
+        let need: Vec<_> = ed.project.angles.iter().filter(|a| engine::wants_proxy(a) && !engine::proxy_file(&ed.dir, a).exists()).cloned().collect();
+        if need.is_empty() {
+            return;
+        }
+        ed.proxies = Some(0.0);
+        // a fresh flag per run, so stopping an old project's run cannot stop this one
+        self.cancel_proxies = Arc::new(AtomicBool::new(false));
+        let (cancel, dir) = (self.cancel_proxies.clone(), ed.dir.clone());
+        let (tx, c2) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let d = dir.to_string_lossy().to_string();
+            let send = |pct: f64| {
+                let _ = tx.send(Msg::Import(json!({"dir": d, "stage": "proxies", "pct": pct})));
+                c2.request_repaint();
+            };
+            let last = std::sync::atomic::AtomicI64::new(-1);
+            let r = engine::make_proxies(&dir, &need, false, &|p| {
+                // a proxy is ready each time a whole take is done: report often enough to pick it up
+                if last.swap(p as i64, Ordering::Relaxed) != p as i64 {
+                    send(p.min(99.0));
+                }
+                cancel.load(Ordering::Relaxed)
+            });
+            if r.is_ok() || !cancel.load(Ordering::Relaxed) {
+                send(100.0);
+            }
+        });
+    }
+
     pub fn close_project(&mut self) {
+        self.cancel_proxies.store(true, Ordering::Relaxed);
         if let Some(ed) = &mut self.ed {
             ed.save();
         }
@@ -198,6 +240,7 @@ impl App {
         ed.waves = waves;
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
         ed.beats = stagehand_core::master_project::load_beats(&dir);
+        ed.proxy_files = engine::ready_proxies(&dir, &ed.project);
         ed.thumb_miss.clear();
         if with_words {
             if let Ok(t) = store::load_transcript(&dir) {
@@ -384,6 +427,8 @@ impl App {
             "synced" => {
                 ed.syncing = None;
                 self.reload_from_disk(true);
+                // new takes may need proxies
+                self.ensure_proxies(ctx);
                 let msg = match &self.ed {
                     Some(ed) if ed.project.has_master() => {
                         let hidden = ed.project.angles.iter().filter(|a| !a.sync_status.usable()).count();
@@ -393,6 +438,16 @@ impl App {
                 };
                 self.sync_mtime = self.ed.as_ref().and_then(|ed| std::fs::metadata(stagehand_core::master_project::report_file(&ed.dir)).and_then(|m| m.modified()).ok());
                 self.toast(msg);
+            }
+            "proxies" => {
+                ed.proxies = if pct >= 100.0 { None } else { Some(pct) };
+                ed.proxy_files = engine::ready_proxies(&ed.dir, &ed.project);
+                if pct >= 100.0 {
+                    let n = ed.proxy_files.iter().filter(|p| p.is_some()).count();
+                    if n > 0 {
+                        self.toast(format!("720p proxies ready for {n} take(s). Export still uses the originals"));
+                    }
+                }
             }
             "previews" => {
                 ed.previews = if pct >= 100.0 { None } else { Some(pct) };

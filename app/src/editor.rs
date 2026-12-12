@@ -128,6 +128,9 @@ impl App {
             if let Some(p) = ed.previews {
                 c.push(format!("Building previews {}%", p.round() as i32));
             }
+            if let Some(p) = ed.proxies {
+                c.push(format!("Making 720p proxies {}%", p.round() as i32));
+            }
             if let Some((what, p)) = &ed.transcribing {
                 c.push(format!("{what} {}%", p.round() as i32));
             }
@@ -488,6 +491,19 @@ impl App {
             let on = self.player.grid;
             if pill(ui, Id::new("tp_angles"), ar, "Angles", on, true, true).on_hover_text("Show every take at once; click one to cut to it (A)").clicked() {
                 self.toggle_angles();
+            }
+        }
+        // proxies: play the 720p copies while editing (only shown once there is one)
+        let ed = self.ed.as_ref().unwrap();
+        if ed.proxy_files.iter().any(Option::is_some) {
+            let on = ed.use_proxies;
+            let pw = text_w(ui, "Proxy", font(12.0)) + 22.0;
+            let ar_w = if ed.project.has_master() { text_w(ui, "Angles", font(12.0)) + 22.0 + 6.0 } else { 0.0 };
+            let pr = Rect::from_min_size(pos2(lr.left() - 6.0 - ar_w - pw, cy + 3.0), vec2(pw, 22.0));
+            let tip = if on { "Playing 720p proxies while you edit. Export always uses the original files." } else { "Playing the original files. Turn on to play the lighter 720p proxies." };
+            if pill(ui, Id::new("tp_proxy"), pr, "Proxy", on, true, true).on_hover_text(tip).clicked() {
+                let ed = self.ed.as_mut().unwrap();
+                ed.use_proxies = !on;
             }
         }
     }
