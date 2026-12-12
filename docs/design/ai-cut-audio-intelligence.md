@@ -1,0 +1,354 @@
+# AI cut: audio intelligence
+
+Status: design proposal, 12 Dec 2026. For review by Ben and Vessel. Docs only: nothing here is
+built yet. Decisions marked **(decided)** were agreed with Ben on 12 Dec 2026; everything else is a
+proposal.
+
+Supersedes parts of [technical-plan.md §5](../technical-plan.md#5-music-analysis-m2): see
+[§9](#9-what-this-changes-in-the-technical-plan).
+
+## 1. The problem
+
+In a multi-cam band video the AI has to decide **which camera or group is on screen, and when**,
+and every cut must land on a beat or a bar line. Today:
+
+| Piece | Code | What it does | Gap |
+| --- | --- | --- | --- |
+| Beat grid | `crates/core/src/beats.rs` | Home-grown tracker: spectral flux, one BPM, Ellis DP beats, downbeat = beat phase with most low end | Single tempo, no tempo map, 4/4 assumed, downbeat guessed. Live-played songs drift. |
+| Sections | `crates/core/src/sections.rs` + `llm.rs` | Gemini hears a 16 kHz mono WAV of the master with our bar list and returns sections on bar numbers | Sections only; no idea *what* happens inside them (solo, fill, drop, who sings). |
+| AI cut | `crates/core/src/aicut.rs` | Gemini plans switches on bar numbers from **text** (bars, sections, coverage, notes, groups, brief); validator repairs coverage | The model never hears the song, has no per-bar musical facts, and its rules are prose, not enforced. |
+| Baseline cut | `beats::cut_on_bars` | Cut every N bars, paced by section energy | No musical awareness beyond section kind/energy. |
+| Speech | `app/src/whisper.rs` | whisper.cpp in process (`whisper-rs`, Metal), word timestamps | Lives in the **app** crate, so `stagehand-mcp`/CLI cannot use it. Tuned for speech, not singing. |
+
+No Python sidecar exists today, although the plan assumed one.
+
+## 2. Design in one picture
+
+```
+ user: BPM, time sig, 1st downbeat ──┐
+                                     ▼
+ master ──► local beat tracker ──► BEAT GRID (hard rail: beats.json, tempo map, bars)
+   │                                 │ bar numbers + times
+   ├──► Gemini (one audio pass) ─────┼──► sections + elements per section, on bar numbers
+   ├──► ONNX MDX-Net stems ──────────┼──► per-bar stem energy (confirms / rejects elements)
+   ├──► lyrics + vocal stem ─────────┼──► words on the grid (whisper.cpp)
+   └──► (experiment) diarization ────┘──► who sings, per bar
+                                     ▼
+                        PER-BAR TIMELINE (timeline.json)
+                                     ▼
+          LLM director (hears the song + reads the timeline): intent per section
+                                     ▼
+          deterministic bar optimiser: rules, coverage, variety ──► EDL (switches)
+```
+
+Rule kept from the plan: **signal processing decides time, AI decides taste.** No model ever
+produces a cut time; models produce bar numbers and labels, the grid turns them into times.
+
+## 3. Beat grid: the hard rail (decided)
+
+**Input at project setup.** The user enters BPM, time signature (default 4/4) and the first
+downbeat (a time, set by clicking the waveform or tapping along). Most artists know their BPM; a
+click track or DAW session makes it exact.
+
+**Verification.** The existing tracker (`beats::analyse`) still runs. Compare its beats with the
+user grid in 8-bar windows:
+
+- tempo agreement within 1 % (allowing ×2 and ×½), and
+- median beat offset under 30 ms per window.
+
+On disagreement, never silently override. Flag the windows on the ruler ("bars 41–56 drift by up
+to 80 ms") and offer:
+
+1. **Nudge:** shift the whole grid, or from a bar onward, by ±10 ms steps or by dragging a bar line.
+2. **Tap:** tap along over a stretch; the taps become anchors.
+3. **Tempo map:** anchors (bar → time) with linear interpolation between them. One anchor = a
+   constant grid; many anchors = a live, drifting performance.
+
+**Data.** `Beats` already stores explicit `beats_ms` and `downbeats_ms`, so a tempo map needs no
+new consumer logic: every user of the grid (sections, auto-cut, AI cut, MCP `get_song`) already
+reads the lists. Add, with `serde(default)` for old projects:
+
+```json
+{ "bpm": 128.0, "beats_ms": [...], "downbeats_ms": [...], "confidence": 0.91,
+  "beats_per_bar": 4, "beat_unit": 4,
+  "source": "user | tracked | user+anchors",
+  "anchors": [{ "bar": 1, "ms": 412 }, { "bar": 57, "ms": 105530 }],
+  "verify": [{ "from_bar": 41, "to_bar": 56, "max_offset_ms": 80 }] }
+```
+
+The 4/4 assumption must go from three places: `beats::analyse` (`step_by(4)`), the sections prompt
+("in 4/4"), and the AI cut prompt ("bars of 4/4"). Odd meters (6/8, 7/8) then work for free in
+everything downstream because it all speaks bar numbers.
+
+**Cut timing.** A cut "on bar 17" is placed one frame **before** the bar line at the project's
+rational fps (`timebase::Fps`), per the director skill's 1-frame-early rule, so the new picture is
+on screen when the beat hits. This is applied once, in the validator, not by models.
+
+## 4. One Gemini audio pass: sections and elements (decided)
+
+Extend the existing sections pass (`sections.rs`) rather than adding a second call. Gemini gets
+the audio plus the grid (BPM, time signature, numbered bars with times, from §3) and answers in
+**bar numbers**. Its timing is rough; bar numbers snap it onto our grid, exactly as
+`from_answer` does today.
+
+Privacy is unchanged: only compressed song audio goes to Gemini, with the user's own key.
+Footage never leaves the Mac. (Today we send 16 kHz mono WAV; Gemini downsamples audio to 16 kHz
+mono anyway, so sending 16 kHz FLAC or Opus cuts upload size 2–5× with no loss to the model.)
+
+**Proposed response schema** (Gemini `responseSchema`, simplified):
+
+```json
+{
+  "genre": "pop rock",
+  "sections": [
+    {
+      "label": "Chorus 1", "kind": "chorus",
+      "start_bar": 25, "end_bar": 40,
+      "energy": "high",
+      "lead": "lead vocal",
+      "notes": "full band, big drums",
+      "elements": [
+        { "kind": "vocal_lead",     "start_bar": 25, "end_bar": 40, "who": "lead singer" },
+        { "kind": "vocal_harmony",  "start_bar": 33, "end_bar": 40, "who": "backing vocals" },
+        { "kind": "drum_fill",      "start_bar": 40, "end_bar": 40, "beat": 3 },
+        { "kind": "guitar_riff",    "start_bar": 25, "end_bar": 32 },
+        { "kind": "synth_lead",     "start_bar": 33, "end_bar": 40 }
+      ]
+    }
+  ]
+}
+```
+
+- `kind` for elements is an open string with examples in the prompt: `vocal_lead`,
+  `vocal_harmony`, `vocal_backing`, `call_response`, `rap`, `guitar_solo`, `guitar_riff`,
+  `bass_feature`, `keys_solo`, `synth_lead`, `drum_fill`, `drum_break`, `build`, `drop`,
+  `riser`, `stop` (band hits silence), `a_cappella`, `tempo_change`.
+- `lead` names what carries the section (what the eye should follow).
+- `beat` (optional, 1-based) lets a fill or stop sit inside a bar.
+- `who` is a free-text guess; it is mapped to camera groups later (§7), never trusted directly.
+
+**Validation** in Rust: clamp bars to the grid, drop elements outside their section, sections
+tile the song as today. Elements are stored in `sections.json` beside each section
+(`serde(default)`, so existing files load). The ruler band gains a thin element lane;
+right-click to delete or relabel, as sections already allow.
+
+## 5. Stems on device: MDX-Net in ONNX (decided: ONNX MDX-Net, not Python Demucs)
+
+**Purpose.** Not audio quality: a per-bar **activity map** (RMS energy per stem per beat/bar)
+that confirms or rejects Gemini's element labels. A "guitar solo" in bars 49–56 with no rise in
+the "other" stem, or a "drum fill" with no drum onsets, is a hallucination and is dropped or
+marked low confidence. The map also feeds the optimiser directly (who is playing).
+
+**Runtime.** [`ort`](https://github.com/pykeio/ort) (ONNX Runtime bindings, MIT/Apache-2.0) with
+the Core ML execution provider, CPU fallback. MDX-Net models take a spectrogram, not raw audio,
+so STFT and inverse STFT run in Rust (`rustfft` is already a dependency); the model is just the
+mask network. That keeps the ONNX graph simple and Core ML friendly. Run on the master at 44.1 kHz
+once per song, cached by file hash + model id, in a background job with progress like the whisper
+download. For the activity map, inverse STFT is optional: energy can be read from the masked
+spectrogram directly. We only need audio stems for lyrics alignment (vocals).
+
+**Candidate models** (to verify, licences first):
+
+| Model | Stems | Source | Licence status |
+| --- | --- | --- | --- |
+| UVR-MDX-NET Voc_FT / Kim_Vocal_2 | vocals / rest | UVR model repo (ONNX files) | Code MIT (UVR). **Weight licence not stated**; ask authors. |
+| UVR-MDX-NET Inst_HQ_3 | instrumental / vocals | UVR model repo | As above. |
+| kuielab MDX-Net (MDX 2021 submission) | vocals, drums, bass, other (one model per stem) | `kuielab/mdx-net` | Code MIT; weights trained on MUSDB18-HQ: check whether the dataset's research-only terms carry to weights. |
+| htdemucs exported to ONNX (fallback) | 4 stems | community exports of `adefossez/demucs` | Demucs MIT; export quality and Core ML op coverage unverified. |
+
+Risk to resolve first: **weight licences**. MUSDB18 is licensed for research use; several
+community MDX weights state no licence at all. If none is clean for a commercial Apache-2.0 app,
+fallbacks are (a) download-on-first-use with a clear notice rather than bundling, (b) user-supplied
+stems (already allowed by the plan), (c) Demucs weights (MIT).
+
+**Feasibility spike (½–1 day):** run Kim_Vocal_2 and the kuielab drums model via `ort` + Core ML
+on a 4-minute song on an M-series Mac. Pass: under 60 s per stem, Core ML EP actually used (not
+silently CPU), vocal stem good enough for whisper alignment.
+
+## 6. Vocals and lyrics (decided)
+
+- **Lyrics given:** skip transcription; force-align the words to the vocal stem.
+- **No lyrics:** transcribe the vocal stem on device with the existing whisper.cpp.
+- **Low confidence** (held notes, melisma, screams, stacked harmonies): those words fall back to
+  bar-level timing (word belongs to bar N, no sub-bar time). The optimiser only needs bars.
+
+**Can whisper.cpp do it, avoiding Python?** Probably well enough, via a two-step method:
+
+1. Transcribe the vocal stem with whisper.cpp, `token_timestamps` (and DTW timestamps where the
+   model has alignment heads), lyrics passed as the initial prompt to bias vocabulary.
+2. Align the recognised words to the user's lyrics with a sequence alignment (Needleman–Wunsch on
+   normalised words). Matched words take whisper's times; unmatched runs are interpolated between
+   matched neighbours if short, else fall back to bar timing.
+
+This is not true forced decoding (stable-ts forces the known tokens through the decoder and reads
+cross-attention), so it is weaker on sparse or mumbled vocals. **Spike:** compare it with stable-ts
+on two songs; accept the whisper.cpp path if ≥ 85 % of words land within one beat of stable-ts.
+Otherwise stable-ts runs in the sidecar (§8).
+
+Prerequisite: move `whisper.rs` from `app/` into a shared crate (or behind a `whisper` feature in
+`stagehand-core`) so the CLI and `stagehand-mcp` can use it too. Its current initial prompt and
+`♪` filtering are speech-tuned and need a singing profile.
+
+## 7. Combining the signals
+
+### 7.1 Per-bar timeline
+
+One derived file, `timeline.json`, rebuilt whenever an input changes. One row per bar:
+
+```json
+{ "bar": 33, "start_ms": 64120, "end_ms": 65995, "beats": 4,
+  "section": "Chorus 1", "section_kind": "chorus", "energy": "high",
+  "elements": [{ "kind": "vocal_harmony", "conf": 0.8, "source": "gemini+stems" },
+               { "kind": "synth_lead", "conf": 0.4, "source": "gemini" }],
+  "stems": { "vocals": 0.82, "drums": 0.91, "bass": 0.77, "other": 0.65 },
+  "singers": ["S1", "S2"],
+  "words": "and the monsters come out",
+  "fill_on_beat": null }
+```
+
+Every value carries its source; confidence is reduced where Gemini and stems disagree.
+
+### 7.2 LLM as director
+
+The AI cut pass (`aicut.rs`) changes from text-only to **audio + timeline**: it calls
+`llm::ask_about_audio` with the same compressed master, the compact timeline (one line per bar),
+takes/groups with coverage and notes, and the brief. It returns **intent per section**, not a
+finished cut:
+
+```json
+{ "sections": [{ "section": "Guitar solo", "feature": "group:Guitarist",
+                 "pace": "fast", "shot_mix": "close", "notes": "stay on hands" }],
+  "moments": [{ "bar": 56, "beat": 3, "what": "drum fill into chorus", "show": "group:Drummer" }],
+  "summary": "..." }
+```
+
+The current `cuts` output stays supported (Claude over MCP and the existing behaviour), but goes
+through the optimiser as a strong preference instead of being applied directly.
+
+Privacy note: this sends the song audio on the AI cut pass too. `docs/agents.md` ("Text only... No
+audio") must be updated when this ships.
+
+### 7.3 Deterministic bar optimiser
+
+A dynamic program (Viterbi) over bars × choices (takes at a group level, groups/loose takes at
+the top level, run per level as `cut_on_bars` already is). Hard constraints:
+
+- footage covers the whole shot (existing validator);
+- cuts on bar lines; also on beats inside a bar for marked `drum_fill`/`stop` moments;
+- every cut 1 frame early (§3);
+- minimum shot length: 1 bar, or 2 beats in fast sections; maximum from section pace.
+
+Soft costs (weights tunable, defaults from the director skill's pacing table):
+
+- soloist on screen during a solo; active singer's group on sung lines; harmony entry → wide or
+  the harmony singer;
+- cut on the downbeat after a drum fill, optionally to the drummer during it;
+- section start = cut; pace per section energy;
+- variety: penalise repeating a choice or returning within N bars, reward using every group;
+- LLM intents and explicit LLM/Claude `cuts` as bonuses.
+
+The output is an ordinary EDL revision through `suggestions.json`, undoable as today. The same
+optimiser can replace `beats::cut_on_bars` as the no-AI baseline (timeline without the director).
+
+**Mapping musical roles to cameras.** Groups already exist per band member. Add an optional role
+per group (`vocals`, `guitar`, `drums`, `bass`, `keys`...), suggested from group names and angle
+notes, confirmed with one click. Stems and elements then map to groups by role.
+
+### 7.4 Later: local visual signals
+
+On proxies, on device (Apple Vision): shot type (wide/medium/close), faces and mouth movement,
+focus/sharpness, motion. They feed the optimiser's costs (avoid soft-focus shots, prefer close-ups
+on vocal lines). Out of scope for this sprint.
+
+## 8. Python sidecar boundary (decided: likely needed for some pieces)
+
+Needed only for pieces without a good native path: stable-ts (if the whisper.cpp spike fails) and
+pyannote (if not via ONNX). Everything else in this doc is Rust + ONNX.
+
+- **Process model:** one CLI, `stagehand-analysis <task> --in request.json --out result.json`,
+  spawned per job by core. Stateless; no server, no ports. Progress as JSON lines on stderr;
+  exit code + `{ "error": ... }` on failure. Cancel = kill the process.
+- **IPC:** JSON files in the project folder (`analysis/<task>-<hash>.json`), all times in ms on the
+  master clock, every result with `model`, `model_version`, `confidence`. Inputs are WAV paths
+  written by core (vocal stem, master), so the sidecar never decodes video.
+- **Packaging:** ship only the signed `uv` binary in the app bundle. On first use of a sidecar
+  feature, `uv` installs a pinned Python and a locked environment (`uv.lock`, `--frozen`) into
+  `~/Library/Application Support/app.stagehand.mac/analysis/`, outside the signed bundle, like
+  whisper models today. Opt-in with size shown (PyTorch ≈ 1–2 GB). Notarisation covers our
+  binaries; the environment is downloaded data run by a child process.
+- **Models:** downloaded on demand into the same models folder, pinned by URL + SHA-256; gated
+  Hugging Face models (pyannote) need the user to accept terms, so prefer ungated mirrors or ONNX
+  exports where the licence allows.
+- **Apple Silicon:** PyTorch MPS for stable-ts and pyannote; CPU fallback. Measure, because MPS op
+  coverage for these models is partial.
+
+## 9. What this changes in the technical plan
+
+| Plan §5 said | Now |
+| --- | --- |
+| Beats/downbeats from `beat_this` in the sidecar | User-supplied BPM/time sig/downbeat is the grid; the existing Rust tracker verifies it. `beat_this` (via ONNX) only if verification proves too weak. |
+| Sections from `all-in-one` or a novelty detector | Gemini sections + elements on our bar numbers (already partly built). User edits win. |
+| Demucs stems in Python | MDX-Net in ONNX via `ort` + Core ML, in process. |
+| Lyrics via stable-ts or whisper.cpp | whisper.cpp first (in process), stable-ts in the sidecar only if the spike says so. |
+| Sidecar for all analysis | Minimal sidecar for stable-ts / pyannote only, possibly none. |
+
+## 10. Build order
+
+Adjusted from the agreed draft: the optimiser moves ahead of lyrics, because it already pays off
+with grid + elements + stems, and it fixes the timeline format before lyrics and singers add
+columns to it.
+
+| # | Phase | Scope | Acceptance |
+| --- | --- | --- | --- |
+| 1 | Beat grid | User BPM, time sig, first downbeat at setup; tracker verification per 8 bars; flag, nudge, tap, tempo-map anchors; remove 4/4 assumptions; 1-frame-early cut placement in the validator | On 3 of Ben's songs (one live-played) every bar line is within 20 ms of a hand-checked grid after at most 2 user anchors; a 6/8 test song gets correct bars; drift is flagged, never silently overridden. |
+| 2 | Gemini sections + elements | Extend the sections pass schema (§4), grid in the prompt, compressed audio, element lane on the ruler, MCP `get_song` shows elements | Sections start on the right bar for Ben's songs (as today's exit criterion); ≥ 80 % of hand-marked solos, fills, drops and harmony entries are found within ±1 bar; elements editable. |
+| 3 | ONNX stems + activity map | `ort` + Core ML MDX-Net, Rust STFT, cached per-beat/per-bar stem energy, element confirm/reject | Model licences cleared and recorded in THIRD-PARTY-NOTICES; ≤ 60 s per stem for a 4-minute song on an M-series Mac; ≥ 1 seeded fake "solo" is rejected; activity map visible on the ruler. |
+| 4 | Timeline + optimiser + AI cut with audio | `timeline.json`, group roles, Viterbi optimiser with the rules in §7.3, AI cut sends audio + timeline and returns intents, optimiser as the new baseline | Every cut is 1 frame before a bar/beat line; no shot under the minimum; soloist on screen in ≥ 90 % of solo bars where covered; Ben rates the cut better than today's AI cut on 2 songs. |
+| 5 | Lyrics | Move whisper into a shared crate; lyrics paste; whisper.cpp alignment spike vs stable-ts; low-confidence bar fallback; words in the timeline; sidecar only if the spike fails | With lyrics, ≥ 85 % of words within one beat of a hand-checked reference; without lyrics, words are transcribed on device; vocal lines drive the singer's group in the cut. |
+| 6 | Diarization experiment | See §11 | Report with a go / no-go against §11's criteria. |
+
+## 11. Experiment: who is singing (lower priority)
+
+**Goal:** find when different singers come in, so the cut can follow the active singer.
+
+**Options:** pyannote on device preferred. ONNX availability: pyannote's segmentation model has
+community ONNX exports (for example in sherpa-onnx, Apache-2.0), which would run in process via
+`ort` with a speaker-embedding model and clustering in Rust; unverified for singing. Otherwise
+pyannote 3.x in the sidecar on MPS. Cloud alternative: ElevenLabs Scribe with diarization
+(user's own key; a **second** outside service receiving the song audio, opt-in and stated in the
+privacy table).
+
+**Risks:** overlapping harmonies and backing vocals (diarizers assume one speaker at a time and are
+trained on speech, not singing); vibrato and pitch range shifting embeddings; speakers are
+anonymous (S1, S2). Mapping S1 → a camera group needs either local lip-sync matching on proxies
+(mouth movement vs vocal-stem envelope per singer's angles) or a one-click "this is Anna" label per
+singer in the UI.
+
+**Test plan on Ben's "Monsters" project:**
+
+1. Ben marks ground truth: for each bar, which singer(s) sing (spreadsheet or ruler labels).
+2. Run on the vocal stem: (a) pyannote ONNX via `ort`, (b) pyannote in the sidecar, (c) ElevenLabs
+   Scribe.
+3. Score per bar, after the best S→singer mapping.
+
+**Success criteria:** ≥ 85 % of solo-sung bars get the right singer; singer changes found within
+±1 bar; overlapping bars marked "several" rather than a wrong single name in ≥ 70 % of cases;
+runs on device in under 2 minutes for a 4-minute song. Below that, ship the manual alternative:
+a per-bar singer lane the user paints, which the optimiser uses the same way.
+
+## 12. Open questions
+
+1. Does the user grid start at the first downbeat with a pickup (anacrusis) allowed, i.e. bar 0?
+2. Element vocabulary: open strings (as sections) or a fixed enum the optimiser understands, with
+   "other" for the rest? Proposed: fixed enum plus free `notes`.
+3. MDX weight licences: if none are clean, is download-on-first-use with a notice acceptable, or
+   do we fall back to Demucs weights?
+4. Is sending audio on the AI cut pass (not just the sections pass) acceptable to users, or should
+   it be a setting? Proposed: on by default, stated in the privacy table.
+5. Should the optimiser be allowed to override the LLM's explicit `cuts` (e.g. a cut 1 frame off a
+   bar, or a too-short shot), or only report violations? Proposed: enforce hard rules, keep soft
+   ones as preferences.
+6. Beat-level cuts (on fills): allowed in every section or only high-energy ones?
+7. ElevenLabs as a second cloud service: acceptable as an opt-in experiment only, or not at all?
+8. Ground truth: can Ben provide hand-marked grids, elements and singer labels for "Monsters" and
+   two other songs (one live-played, one odd meter)?
