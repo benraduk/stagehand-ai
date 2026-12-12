@@ -213,6 +213,97 @@ pub fn set_sync(dir: &Path, p: &mut Project, angle: usize, offset_ms: Option<i64
     Ok(off)
 }
 
+/// The report as the project stands now: the last sync's numbers, with the project's current
+/// placement (which a hand-set take overrides).
+pub fn current_report(dir: &Path, p: &Project) -> Result<SyncReport, String> {
+    let master = p.master.as_ref().ok_or("this project has no master track")?;
+    let last = load_report(dir);
+    let takes = p
+        .angles
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let prev = last.as_ref().and_then(|r| r.takes.iter().find(|t| t.path == a.path));
+            let manual = a.sync_status == SyncStatus::Manual;
+            TakeReport {
+                angle: letter(i),
+                name: a.name.clone(),
+                path: a.path.clone(),
+                status: a.sync_status,
+                offset_ms: a.offset_ms,
+                drift_ppm: a.drift_ppm,
+                coverage: a.coverage.clone(),
+                confidence: if manual { 1.0 } else { prev.map_or(0.0, |t| t.confidence) },
+                score: a.sync_score,
+                residual_ms: prev.map_or(0.0, |t| t.residual_ms),
+                windows_used: prev.map_or(0, |t| t.windows_used),
+                windows_total: prev.map_or(0, |t| t.windows_total),
+                candidates: a.candidates.clone(),
+                error: if a.sync_status == SyncStatus::Failed { prev.and_then(|t| t.error.clone()) } else { None },
+            }
+        })
+        .collect();
+    Ok(SyncReport {
+        master: master.path.clone(),
+        master_ms: master.duration_ms,
+        synced_at_ms: last.map_or(0, |r| r.synced_at_ms),
+        takes,
+    })
+}
+
+/// The report as a plain-text table, for people and agents.
+pub fn report_table(r: &SyncReport) -> String {
+    let mut s = format!("Master:  {} ({})\n\n", r.master, clock(r.master_ms as i64));
+    s += &format!("{:<4} {:<18} {:<10} {:>10} {:>8} {:>9} {:>6}  {}\n", "", "Take", "Status", "Starts at", "Drift", "Covers", "Conf", "Notes");
+    for t in &r.takes {
+        let covered: u64 = t.coverage.iter().map(|(a, b)| b - a).sum();
+        let pct = if r.master_ms > 0 { 100.0 * covered as f64 / r.master_ms as f64 } else { 0.0 };
+        let note = match t.status {
+            SyncStatus::Ambiguous => {
+                let c: Vec<String> = t.candidates.iter().enumerate().map(|(i, c)| format!("{}) {}", i + 1, clock(c.offset_ms))).collect();
+                format!("could be {}; pick a candidate", c.join(" or "))
+            }
+            SyncStatus::Failed => t.error.clone().unwrap_or_else(|| "no match with the master".into()),
+            SyncStatus::Manual => "set by hand".into(),
+            _ => String::new(),
+        };
+        s += &format!(
+            "{:<4} {:<18} {:<10} {:>10} {:>8} {:>8.0}% {:>6.2}  {}\n",
+            t.angle,
+            trunc(&t.name, 18),
+            status_word(t.status),
+            clock(t.offset_ms),
+            format!("{:+.0}ppm", t.drift_ppm),
+            pct,
+            t.confidence,
+            note
+        );
+    }
+    s
+}
+
+/// One word for a status, as the CLI and MCP tools print it.
+pub fn status_word(s: SyncStatus) -> &'static str {
+    match s {
+        SyncStatus::Unsynced => "unsynced",
+        SyncStatus::Confident => "synced",
+        SyncStatus::Ambiguous => "ambiguous",
+        SyncStatus::Failed => "failed",
+        SyncStatus::Manual => "manual",
+    }
+}
+
+/// `-0:01.500`, `2:03.250`.
+pub fn clock(ms: i64) -> String {
+    let sign = if ms < 0 { "-" } else { "" };
+    let m = ms.unsigned_abs();
+    format!("{sign}{}:{:02}.{:03}", m / 60_000, m / 1000 % 60, m % 1000)
+}
+
+fn trunc(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.into() } else { s.chars().take(n - 1).collect::<String>() + "…" }
+}
+
 /// The portable decoder, for callers without a native one.
 pub fn decode_portable(path: &Path) -> Result<Vec<f32>, String> {
     let d = audio::decode_mono_16k(path)?;
@@ -287,6 +378,10 @@ mod tests {
             assert!((a.drift_ppm - b.drift_ppm).abs() < 1e-9);
         }
         assert_eq!(as_json(&saved)["master"], as_json(&rep)["master"]);
+        assert_eq!(clock(-1500), "-0:01.500");
+        assert_eq!(clock(123_250), "2:03.250");
+        let t = report_table(&rep);
+        assert!(t.contains("synced") && t.contains("failed") && t.contains("-0:01.500"), "{t}");
         let saved = store::load_project(&pdir).unwrap();
         assert_eq!(saved.angles[1].offset_ms, rep.takes[1].offset_ms);
         assert!(saved.plan().video.iter().all(|v| v.angle != 2), "the failed take is never shown");

@@ -11,9 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use stagehand_core::master_project::{self, SyncReport, TakeReport};
+use stagehand_core::master_project::{self, SyncReport};
 use stagehand_core::probe;
-use stagehand_core::project::{letter, Project, SyncStatus};
+use stagehand_core::project::{letter, Project};
 use stagehand_core::store;
 
 const USAGE: &str = "\
@@ -135,7 +135,7 @@ fn info(rest: &[String]) -> Result<String, String> {
     a.only(&["json"])?;
     let dir = project_dir(&a)?;
     let p = store::load_project(&dir)?;
-    Ok(render(&dir, &current_report(&dir, &p)?, a.has("json")))
+    Ok(render(&dir, &master_project::current_report(&dir, &p)?, a.has("json")))
 }
 
 fn set_sync(rest: &[String]) -> Result<String, String> {
@@ -157,7 +157,7 @@ fn set_sync(rest: &[String]) -> Result<String, String> {
     }
     master_project::set_sync(&dir, &mut p, take, offset, candidate)?;
     // keep sync.json in step so `info` and agents see the choice
-    let r = current_report(&dir, &p)?;
+    let r = master_project::current_report(&dir, &p)?;
     store::write_json(&master_project::report_file(&dir), &r)?;
     Ok(render(&dir, &r, a.has("json")))
 }
@@ -178,44 +178,6 @@ fn find_take(p: &Project, q: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("no take \"{q}\"; this project has takes A to {}", letter(n.saturating_sub(1))))
 }
 
-/// The report as the project stands now: the last sync's numbers, with the project's current
-/// placement (which a hand-set take overrides).
-fn current_report(dir: &Path, p: &Project) -> Result<SyncReport, String> {
-    let master = p.master.as_ref().ok_or("this project has no master track")?;
-    let last = master_project::load_report(dir);
-    let takes = p
-        .angles
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let prev = last.as_ref().and_then(|r| r.takes.iter().find(|t| t.path == a.path));
-            let manual = a.sync_status == SyncStatus::Manual;
-            TakeReport {
-                angle: letter(i),
-                name: a.name.clone(),
-                path: a.path.clone(),
-                status: a.sync_status,
-                offset_ms: a.offset_ms,
-                drift_ppm: a.drift_ppm,
-                coverage: a.coverage.clone(),
-                confidence: if manual { 1.0 } else { prev.map_or(0.0, |t| t.confidence) },
-                score: a.sync_score,
-                residual_ms: prev.map_or(0.0, |t| t.residual_ms),
-                windows_used: prev.map_or(0, |t| t.windows_used),
-                windows_total: prev.map_or(0, |t| t.windows_total),
-                candidates: a.candidates.clone(),
-                error: if a.sync_status == SyncStatus::Failed { prev.and_then(|t| t.error.clone()) } else { None },
-            }
-        })
-        .collect();
-    Ok(SyncReport {
-        master: master.path.clone(),
-        master_ms: master.duration_ms,
-        synced_at_ms: last.map_or(0, |r| r.synced_at_ms),
-        takes,
-    })
-}
-
 fn json(v: &serde_json::Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default() + "\n"
 }
@@ -224,54 +186,7 @@ fn render(dir: &Path, r: &SyncReport, as_json: bool) -> String {
     if as_json {
         return json(&serde_json::json!({ "project": dir, "report": r }));
     }
-    let mut s = format!("Project: {}\nMaster:  {} ({})\n\n", dir.display(), r.master, clock(r.master_ms as i64));
-    s += &format!("{:<4} {:<18} {:<10} {:>10} {:>8} {:>9} {:>6}  {}\n", "", "Take", "Status", "Starts at", "Drift", "Covers", "Conf", "Notes");
-    for t in &r.takes {
-        let covered: u64 = t.coverage.iter().map(|(a, b)| b - a).sum();
-        let pct = if r.master_ms > 0 { 100.0 * covered as f64 / r.master_ms as f64 } else { 0.0 };
-        let note = match t.status {
-            SyncStatus::Ambiguous => {
-                let c: Vec<String> = t.candidates.iter().enumerate().map(|(i, c)| format!("{}) {}", i + 1, clock(c.offset_ms))).collect();
-                format!("could be {}; pick with --candidate", c.join(" or "))
-            }
-            SyncStatus::Failed => t.error.clone().unwrap_or_else(|| "no match with the master".into()),
-            SyncStatus::Manual => "set by hand".into(),
-            _ => String::new(),
-        };
-        s += &format!(
-            "{:<4} {:<18} {:<10} {:>10} {:>8} {:>8.0}% {:>6.2}  {}\n",
-            t.angle,
-            trunc(&t.name, 18),
-            status(t.status),
-            clock(t.offset_ms),
-            format!("{:+.0}ppm", t.drift_ppm),
-            pct,
-            t.confidence,
-            note
-        );
-    }
-    s
-}
-
-fn status(s: SyncStatus) -> &'static str {
-    match s {
-        SyncStatus::Unsynced => "unsynced",
-        SyncStatus::Confident => "synced",
-        SyncStatus::Ambiguous => "ambiguous",
-        SyncStatus::Failed => "failed",
-        SyncStatus::Manual => "manual",
-    }
-}
-
-/// `-0:01.500`, `2:03.250`.
-fn clock(ms: i64) -> String {
-    let sign = if ms < 0 { "-" } else { "" };
-    let m = ms.unsigned_abs();
-    format!("{sign}{}:{:02}.{:03}", m / 60_000, m / 1000 % 60, m % 1000)
-}
-
-fn trunc(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.into() } else { s.chars().take(n - 1).collect::<String>() + "…" }
+    format!("Project: {}\n{}", dir.display(), master_project::report_table(r))
 }
 
 #[cfg(test)]
@@ -292,12 +207,6 @@ mod tests {
         assert!(a.only(&["master", "out", "json"]).is_ok());
         assert!(a.only(&["master"]).is_err());
         assert!(Args::parse(&args(&["--master"]), &["master"]).is_err());
-    }
-
-    #[test]
-    fn clock_reads_like_an_editor() {
-        assert_eq!(clock(-1500), "-0:01.500");
-        assert_eq!(clock(123_250), "2:03.250");
     }
 
     #[test]
