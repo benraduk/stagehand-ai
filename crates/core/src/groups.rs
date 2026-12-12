@@ -551,6 +551,9 @@ impl Project {
             return;
         }
         let t = t.clamp(v[i].0 + MIN_SEG_MS, v[i + 1].1.saturating_sub(MIN_SEG_MS).max(v[i].0 + MIN_SEG_MS));
+        // a transition on this cut (when it is on screen) moves with it; normalize drops it if
+        // the cut is no longer on screen
+        self.rekey_transition(v[i].1, t);
         v[i].1 = t;
         v[i + 1].0 = t;
         match level {

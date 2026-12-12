@@ -282,7 +282,7 @@ pub fn run(dir: &Path, p: &Project, direction: &str) -> Result<(Project, String)
 pub fn publish(dir: &Path, before: &Project, after: &Project, note: &str) -> Result<(), String> {
     let prev = crate::store::load_suggestion(dir);
     let rev = prev.rev.max(before.applied_rev) + 1;
-    crate::store::save_suggestion(dir, &crate::store::Suggestion { rev, segs: after.segs.clone(), note: note.to_string(), groups: Some(after.groups.clone()), top: after.top.clone() })
+    crate::store::save_suggestion(dir, &crate::store::Suggestion { rev, segs: after.segs.clone(), note: note.to_string(), groups: Some(after.groups.clone()), top: after.top.clone(), transitions: Some(after.transitions.clone()) })
 }
 
 #[cfg(test)]

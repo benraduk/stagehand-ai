@@ -11,6 +11,7 @@
 //! sits on the song, and the sound of the edit is always the master, never a camera microphone.
 
 pub use crate::groups::{Group, Level, Pick, Shot, TopSeg};
+pub use crate::transitions::{PlanTransition, Transition, TransitionKind, TransitionStyle};
 use serde::{Deserialize, Serialize};
 
 pub const MIN_SEG_MS: u64 = 120;
@@ -205,6 +206,13 @@ pub struct Project {
     /// The top cut between groups and loose cameras (empty without groups).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub top: Vec<TopSeg>,
+    /// Per-cut transition overrides, keyed by timeline ms of a cut in `segs` (music projects);
+    /// see [`crate::transitions`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<Transition>,
+    /// What every cut without an override does (None: a hard cut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_transition: Option<TransitionStyle>,
 }
 
 /// `PlanSeg::angle` of an audio piece that comes from the master track rather than a camera.
@@ -227,6 +235,9 @@ pub struct Plan {
     pub video: Vec<PlanSeg>,
     pub audio: Vec<PlanSeg>,
     pub out_len: u64,
+    /// Transitions to draw, in output order (music projects; empty means every cut is hard).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<PlanTransition>,
 }
 
 impl Plan {
@@ -322,6 +333,7 @@ impl Project {
             }
         }
         self.segs = out;
+        self.prune_transitions();
     }
 
     /// One shot over the whole timeline on angle `angle`.
@@ -372,6 +384,7 @@ impl Project {
         self.segs = out;
         self.merge_adjacent();
         self.normalize_groups();
+        self.prune_transitions();
     }
 
     pub fn reset_edit(&mut self, angle: usize) {
@@ -460,8 +473,13 @@ impl Project {
 
     /// Put every cut between two touching shots on a frame start, dropping shots that collapse.
     pub fn snap_to_frames(&mut self, fps: crate::timebase::Fps) {
+        // every cut moves to `fps.snap` of itself: its transition goes with it
+        for x in &mut self.transitions {
+            x.at_ms = fps.snap(x.at_ms);
+        }
         if self.grouped() {
-            return self.snap_groups(fps);
+            self.snap_groups(fps);
+            return self.prune_transitions();
         }
         for i in 1..self.segs.len() {
             if self.segs[i - 1].end_ms == self.segs[i].start_ms {
@@ -472,6 +490,7 @@ impl Project {
         }
         self.segs.retain(|s| s.end_ms > s.start_ms);
         self.merge_adjacent();
+        self.prune_transitions();
     }
 
     /// Ripple-delete `[a, b)`: the footage is removed and everything after plays earlier.
@@ -508,6 +527,8 @@ impl Project {
         match next {
             Some(n) if n.start_ms == self.segs[i].end_ms => {
                 let t = t.clamp(lo, n.end_ms.saturating_sub(MIN_SEG_MS));
+                // a transition on this cut moves with it
+                self.rekey_transition(self.segs[i].end_ms, t);
                 self.segs[i].end_ms = t;
                 self.segs[i + 1].start_ms = t;
             }
@@ -677,6 +698,7 @@ impl Project {
             out += s.len();
         }
         plan.out_len = out;
+        plan.transitions = self.plan_transitions(&plan.video, crate::timebase::project_fps(self));
         plan
     }
 }

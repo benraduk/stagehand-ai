@@ -16,3 +16,4 @@ pub mod store;
 pub mod sync;
 pub mod timebase;
 pub mod transcript;
+pub mod transitions;
