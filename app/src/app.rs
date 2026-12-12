@@ -453,6 +453,15 @@ impl App {
         ed.sel = keep.map(|i| i.min(ed.project.segs.len().saturating_sub(1))).filter(|_| !ed.project.segs.is_empty());
     }
 
+    /// Switch the viewer between the edit and the angle viewer (every take at once).
+    pub fn toggle_angles(&mut self) {
+        let Some(ed) = &self.ed else { return };
+        if !ed.project.has_master() {
+            return self.toast("The angle viewer is for music projects (a song plus takes)");
+        }
+        self.player.grid = !self.player.grid;
+    }
+
     /// Show `angle` from the playhead to the end of the shot it is in.
     pub fn cut_to(&mut self, angle: usize) {
         let Some(ed) = &mut self.ed else { return };
@@ -902,6 +911,9 @@ impl App {
         }
         if pressed(Key::S) {
             self.split_here();
+        }
+        if pressed(Key::A) {
+            self.toggle_angles();
         }
         if pressed(Key::Backspace) || pressed(Key::Delete) {
             self.delete_selected();

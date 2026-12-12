@@ -17,11 +17,14 @@ pub struct PlayerView {
     seeks: u32,
     pub error: Option<String>,
     has_plan: bool,
+    /// Show the angle viewer (every take at once) instead of the edit. Music projects only.
+    pub grid: bool,
+    applied_grid: Option<u64>,
 }
 
 impl PlayerView {
     pub fn new() -> Self {
-        Self { native: Player::new(), tex: None, buf: Vec::new(), last_size: (0, 0), applied_rev: 0, seeks: 0, error: None, has_plan: false }
+        Self { native: Player::new(), tex: None, buf: Vec::new(), last_size: (0, 0), applied_rev: 0, seeks: 0, error: None, has_plan: false, grid: false, applied_grid: None }
     }
 
     /// Forget the open project.
@@ -31,6 +34,8 @@ impl PlayerView {
         self.applied_rev = 0;
         self.has_plan = false;
         self.error = None;
+        self.grid = false;
+        self.applied_grid = None;
     }
 
     pub fn playing(&self) -> bool {
@@ -72,6 +77,35 @@ impl PlayerView {
 
     /// Hand the player the current edit if it changed. Call once per frame.
     fn sync(&mut self, ed: &Editor) {
+        if self.grid && !ed.project.has_master() {
+            self.grid = false;
+        }
+        if self.grid {
+            // the angle viewer only changes when the takes or their places do, not on every cut
+            let key = engine::grid_key(&ed.project);
+            if self.applied_grid == Some(key) || ed.in_gesture() {
+                return;
+            }
+            self.applied_grid = Some(key);
+            self.applied_rev = 0;
+            let (w, h) = engine::frame_size(&ed.project, 720);
+            let json = engine::grid_plan_json(&ed.project, w, h, engine::out_fps(&ed.project).preview());
+            match self.native.set_plan(&json, ed.t) {
+                Ok(()) => {
+                    self.has_plan = true;
+                    self.error = None;
+                    self.seeks = 90;
+                }
+                Err(e) => {
+                    self.has_plan = false;
+                    self.error = Some(e);
+                }
+            }
+            return;
+        }
+        if self.applied_grid.take().is_some() {
+            self.applied_rev = 0;
+        }
         if self.applied_rev == ed.plan_rev || ed.in_gesture() {
             return;
         }

@@ -265,7 +265,18 @@ impl App {
                 }
                 label(ui, pos2(tx, card.top() + 40.0), Align2::LEFT_CENTER, &format!("{w}×{h} · {:.0}fps", fps), font(11.5), MUTED);
                 // sync status
-                let (stxt, scol) = if i == 0 && off == 0 && score == 0.0 {
+                let music = self.ed.as_ref().unwrap().project.has_master();
+                let status = self.ed.as_ref().unwrap().project.angles[i].sync_status;
+                let (stxt, scol) = if music {
+                    use stagehand_core::project::SyncStatus as S;
+                    match status {
+                        S::Confident => (format!("{} · synced to song", stagehand_core::master_project::clock(off)), OK),
+                        S::Manual => (format!("{} · set by hand", stagehand_core::master_project::clock(off)), MUTED),
+                        S::Ambiguous => ("Pick its place in Sync".to_string(), hex(0xe6a24d)),
+                        S::Failed => ("Not synced · place it in Sync".to_string(), hex(0xe6a24d)),
+                        S::Unsynced => ("Not synced yet".to_string(), MUTED),
+                    }
+                } else if i == 0 && off == 0 && score == 0.0 {
                     ("Reference".to_string(), MUTED)
                 } else if !has_audio {
                     ("No audio · not synced".to_string(), hex(0xe6a24d))
@@ -287,12 +298,14 @@ impl App {
                 }
                 // bottom row: audio source and note
                 let ar = Rect::from_min_size(pos2(card.left() + 10.0, card.bottom() - 22.0), vec2(card.width() - 20.0, 16.0));
-                let abtn = Rect::from_min_size(ar.min, vec2(80.0, 16.0));
-                let aresp = ui.interact(abtn.expand(3.0), Id::new(("cam_audio", i)), Sense::click());
-                self.icons.paint(ui, "speaker", Rect::from_min_size(abtn.min + vec2(0.0, 1.0), vec2(14.0, 14.0)), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { hex(0x6f6c64) });
-                label(ui, pos2(abtn.left() + 18.0, abtn.center().y), Align2::LEFT_CENTER, if is_audio { "Sound" } else { "Use sound" }, font(11.0), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { hex(0x6f6c64) });
-                if aresp.clicked() && has_audio {
-                    audio = Some(i);
+                let abtn = Rect::from_min_size(ar.min, vec2(if music { 0.0 } else { 80.0 }, 16.0));
+                if !music {
+                    let aresp = ui.interact(abtn.expand(3.0), Id::new(("cam_audio", i)), Sense::click());
+                    self.icons.paint(ui, "speaker", Rect::from_min_size(abtn.min + vec2(0.0, 1.0), vec2(14.0, 14.0)), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { hex(0x6f6c64) });
+                    label(ui, pos2(abtn.left() + 18.0, abtn.center().y), Align2::LEFT_CENTER, if is_audio { "Sound" } else { "Use sound" }, font(11.0), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { hex(0x6f6c64) });
+                    if aresp.clicked() && has_audio {
+                        audio = Some(i);
+                    }
                 }
                 if !note.is_empty() {
                     let nt = ellipsize(ui, &note, font(11.0), ar.width() - 92.0);
@@ -380,8 +393,45 @@ impl App {
             }
         }
         border(ui, view, 10, alpha(Color32::WHITE, 0.08));
+        // angle viewer: every take in its cell; the live one outlined; click to cut to it here
+        if self.player.grid && self.player.tex.is_some() {
+            let (cols, rows, cells, live, t) = {
+                let ed = self.ed.as_ref().unwrap();
+                let (c, r, cells) = engine::angle_grid(&ed.project);
+                (c, r, cells, ed.project.angle_at(ed.t as u64), ed.t as u64)
+            };
+            let (cw, ch) = (view.width() / cols as f32, view.height() / rows as f32);
+            let mut cut: Option<usize> = None;
+            for (k, &i) in cells.iter().enumerate() {
+                let cell = Rect::from_min_size(view.min + vec2((k % cols) as f32 * cw, (k / cols) as f32 * ch), vec2(cw, ch)).shrink(1.0);
+                let resp = ui.interact(cell, Id::new(("angle_cell", i)), Sense::click());
+                let (name, covers) = {
+                    let a = &self.ed.as_ref().unwrap().project.angles[i];
+                    (a.name.clone(), a.covers(t))
+                };
+                if live == Some(i) {
+                    ui.painter().rect_stroke(cell, egui::CornerRadius::same(4), Stroke::new(3.0, angle_color(i)), egui::StrokeKind::Inside);
+                } else if resp.hovered() && covers {
+                    ui.painter().rect_stroke(cell, egui::CornerRadius::same(4), Stroke::new(1.5, alpha(Color32::WHITE, 0.6)), egui::StrokeKind::Inside);
+                }
+                if !covers {
+                    label(ui, cell.center(), Align2::CENTER_CENTER, "no footage here", font(11.5), MUTED);
+                }
+                let b = Rect::from_min_size(cell.min + vec2(6.0, 6.0), vec2(20.0, 18.0));
+                fill(ui, b, 5, angle_color(i));
+                label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(11.5), hex(0x1b1a19));
+                let nm = ellipsize(ui, &name, bold(11.5), cell.width() - 40.0);
+                label(ui, pos2(b.right() + 6.0, b.center().y), Align2::LEFT_CENTER, &nm, bold(11.5), Color32::WHITE);
+                if resp.clicked() && covers {
+                    cut = Some(i);
+                }
+            }
+            if let Some(i) = cut {
+                self.cut_to(i);
+            }
+        }
         // which camera is on air
-        {
+        if !self.player.grid {
             let ed = self.ed.as_ref().unwrap();
             if let Some(a) = ed.project.angle_at(ed.t as u64) {
                 let name = &ed.project.angles[a].name;
@@ -430,6 +480,15 @@ impl App {
         let lr = Rect::from_min_size(pos2(rect.right() - 24.0 - lw, cy + 3.0), vec2(lw, 22.0));
         if pill(ui, Id::new("tp_loop"), lr, "Loop", looping, true, true).clicked() {
             self.ed.as_mut().unwrap().looping = !looping;
+        }
+        // angle viewer (music projects)
+        if self.ed.as_ref().unwrap().project.has_master() {
+            let aw = text_w(ui, "Angles", font(12.0)) + 22.0;
+            let ar = Rect::from_min_size(pos2(lr.left() - 6.0 - aw, cy + 3.0), vec2(aw, 22.0));
+            let on = self.player.grid;
+            if pill(ui, Id::new("tp_angles"), ar, "Angles", on, true, true).on_hover_text("Show every take at once; click one to cut to it (A)").clicked() {
+                self.toggle_angles();
+            }
         }
     }
 
