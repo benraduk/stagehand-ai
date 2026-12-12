@@ -30,6 +30,17 @@ impl Default for Fps {
     }
 }
 
+/// `23.976`, `29.97`, `25`: how editors write frame rates.
+impl std::fmt::Display for Fps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.den == 1 {
+            return write!(f, "{}", self.num);
+        }
+        let s = format!("{:.3}", self.as_f64());
+        write!(f, "{}", s.trim_end_matches('0').trim_end_matches('.'))
+    }
+}
+
 impl Fps {
     pub fn as_f64(self) -> f64 {
         self.num as f64 / self.den as f64
@@ -87,6 +98,8 @@ mod tests {
         assert_eq!(Fps::nearest(30.0), Fps { num: 30, den: 1 });
         assert_eq!(Fps::nearest(59.94).preview(), Fps { num: 30000, den: 1001 });
         assert_eq!(Fps::nearest(0.0), Fps::default());
+        let shown: Vec<String> = STANDARD.iter().map(|f| f.to_string()).collect();
+        assert_eq!(shown, ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60"]);
     }
 
     #[test]
