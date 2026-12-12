@@ -3,7 +3,7 @@
 A local, AI-directed multicam editor for music videos: sync every performance take to the
 mastered song, let an AI director plan the cut from your brief, fix it by hand, render on your Mac.
 
-Status: Phase 1 (load takes + master track, sync to the master). The code starts from
+Status: Phase 1 (load takes + master track, sync to the master). In the app, drop the mastered song together with the camera files; the Sync tab shows each take against the song. The code starts from
 [EditAI](https://github.com/MarshallNickolauson/EditAI) 0.1.0; see
 [docs/technical-plan.md](docs/technical-plan.md) for where it is going.
 

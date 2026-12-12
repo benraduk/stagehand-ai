@@ -66,6 +66,8 @@ pub struct App {
     pub cancel_export: Arc<AtomicBool>,
     last_poll: Instant,
     sug_mtime: Option<std::time::SystemTime>,
+    /// sync.json, which the CLI and Claude rewrite when they sync or place a take.
+    pub(crate) sync_mtime: Option<std::time::SystemTime>,
     seen_mtime: Option<std::time::SystemTime>,
     _menu: Option<menu::AppMenu>,
     pub app_icon: Option<egui::TextureHandle>,
@@ -95,6 +97,7 @@ impl App {
             cancel_export: Arc::new(AtomicBool::new(false)),
             last_poll: Instant::now(),
             sug_mtime: None,
+            sync_mtime: None,
             seen_mtime: None,
             _menu: menu::install(&cc.egui_ctx),
             app_icon: None,
@@ -151,14 +154,23 @@ impl App {
                 project.angles[i].path = p;
             }
         }
+        if let Some(m) = project.master.as_mut() {
+            if !Path::new(&m.path).exists() {
+                self.toast("The song moved. Choose it again.");
+                let Some(p) = rfd::FileDialog::new().add_filter("Song", &["wav", "aif", "aiff", "flac", "mp3", "m4a"]).pick_file() else { return };
+                m.path = p.to_string_lossy().into_owned();
+            }
+        }
         let _ = store::save_project(&dir, &project);
         let words = if project.transcribed { store::load_transcript(&dir).map(|t| t.words).unwrap_or_default() } else { Vec::new() };
         let waves = project.angles.iter().map(|a| store::load_wave(&dir, &a.id)).collect();
         store::mark_current(&dir);
-        let ed = Editor::new(dir.clone(), project, words, waves);
+        let mut ed = Editor::new(dir.clone(), project, words, waves);
+        ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
         self.player.close();
         self.ed = Some(ed);
         self.sug_mtime = None;
+        self.sync_mtime = std::fs::metadata(stagehand_core::master_project::report_file(&dir)).and_then(|m| m.modified()).ok();
         self.poll_files();
         if let Some((t, _)) = store::read_mcp_seen() {
             self.claude_seen = Some(t);
@@ -183,6 +195,7 @@ impl App {
         let waves = p.angles.iter().map(|a| store::load_wave(&dir, &a.id)).collect();
         ed.commit(|cur| *cur = p);
         ed.waves = waves;
+        ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
         ed.thumb_miss.clear();
         if with_words {
             if let Ok(t) = store::load_transcript(&dir) {
@@ -194,6 +207,13 @@ impl App {
 
     // ───────── import
     pub fn start_import(&mut self, ctx: &egui::Context, paths: Vec<String>) {
+        let (songs, takes): (Vec<String>, Vec<String>) = paths.iter().cloned().partition(|p| engine::is_audio_file(p));
+        if songs.len() > 1 {
+            return self.toast("Add one song only: the mastered track everything syncs to");
+        }
+        if let Some(song) = songs.first() {
+            return self.start_music_import(ctx, song.clone(), takes);
+        }
         let model = self.home.models[self.home.model_idx].id.to_string();
         let transcribe = self.home.transcribe;
         let (dir, _) = match engine::create_project(&paths) {
@@ -215,6 +235,33 @@ impl App {
             }
         });
         let stages = vec![("audio".to_string(), "Listening to each camera".to_string(), 0.0, false), ("sync".into(), "Lining the cameras up by sound".into(), 0.0, false)];
+        self.modal = Modal::Import { dir: dir.to_string_lossy().into_owned(), stages };
+        self.home.staged.clear();
+    }
+
+    /// A music project: the song is the clock and the sound; every take is synced to it.
+    fn start_music_import(&mut self, ctx: &egui::Context, song: String, takes: Vec<String>) {
+        if takes.is_empty() {
+            return self.toast("Add the camera takes too");
+        }
+        let (dir, _) = match engine::create_music_project(&song, &takes) {
+            Ok(r) => r,
+            Err(e) => return self.toast(e),
+        };
+        self.cancel_import.store(false, Ordering::Relaxed);
+        let cancel = self.cancel_import.clone();
+        let (tx, c2) = (self.tx.clone(), ctx.clone());
+        let emit: Emit = Arc::new(move |_name: &str, v: Value| {
+            let _ = tx.send(Msg::Import(v));
+            c2.request_repaint();
+        });
+        let d2 = dir.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = engine::run_music_pipeline(&d2, &emit, &cancel) {
+                emit("import-progress", json!({"dir": d2.to_string_lossy(), "stage": "error", "pct": 0, "error": e}));
+            }
+        });
+        let stages = vec![("sync".to_string(), "Syncing every take to the song".to_string(), 0.0, false)];
         self.modal = Modal::Import { dir: dir.to_string_lossy().into_owned(), stages };
         self.home.staged.clear();
     }
@@ -309,7 +356,8 @@ impl App {
                         self.open_project(ctx, d);
                         if let Some(ed) = &mut self.ed {
                             ed.previews = Some(0.0);
-                            ed.transcribing = if self.home.transcribe { Some(("Starting".into(), 0.0)) } else { None };
+                            let music = ed.project.has_master();
+                            ed.transcribing = if self.home.transcribe && !music { Some(("Starting".into(), 0.0)) } else { None };
                         }
                         return;
                     }
@@ -334,7 +382,15 @@ impl App {
             "synced" => {
                 ed.syncing = None;
                 self.reload_from_disk(true);
-                self.toast("Cameras lined up");
+                let msg = match &self.ed {
+                    Some(ed) if ed.project.has_master() => {
+                        let hidden = ed.project.angles.iter().filter(|a| !a.sync_status.usable()).count();
+                        if hidden == 0 { "Every take synced to the song".to_string() } else { format!("Synced to the song. {hidden} take(s) need a look in the Sync tab") }
+                    }
+                    _ => "Cameras lined up".to_string(),
+                };
+                self.sync_mtime = self.ed.as_ref().and_then(|ed| std::fs::metadata(stagehand_core::master_project::report_file(&ed.dir)).and_then(|m| m.modified()).ok());
+                self.toast(msg);
             }
             "previews" => {
                 ed.previews = if pct >= 100.0 { None } else { Some(pct) };
@@ -502,6 +558,13 @@ impl App {
                 toast = Some(format!("{note}: {n} shots (⌘Z to undo)"));
             }
         }
+        // the CLI or Claude synced or placed a take: take their project.json
+        let sm = std::fs::metadata(stagehand_core::master_project::report_file(&ed.dir)).and_then(|m| m.modified()).ok();
+        let mut sync_changed = false;
+        if sm != self.sync_mtime {
+            self.sync_mtime = sm;
+            sync_changed = ed.syncing.is_none() && sm.is_some();
+        }
         // camera notes Claude left
         let notes = ed.dir.join("notes.json");
         if let Ok(b) = std::fs::read(&notes) {
@@ -667,19 +730,21 @@ impl eframe::App for App {
         let dropped: Vec<String> = ctx
             .input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>())
             .into_iter()
-            .filter(|p| matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(), Some("mp4" | "mov" | "m4v")))
+            .filter(|p| matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(), Some("mp4" | "mov" | "m4v")) || engine::is_audio_file(&p.to_string_lossy()))
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let any_dropped = ctx.input(|i| !i.raw.dropped_files.is_empty());
         if matches!(self.modal, Modal::None) && any_dropped {
             if dropped.is_empty() {
-                self.toast("Drop MP4 or MOV files");
+                self.toast("Drop MP4 or MOV camera files, and optionally one song (WAV, AIFF, FLAC, MP3, M4A)");
             } else if self.ed.is_none() {
                 for d in dropped {
                     if !self.home.staged.contains(&d) {
                         self.home.staged.push(d);
                     }
                 }
+            } else if dropped.iter().any(|d| engine::is_audio_file(d)) {
+                self.toast("A song is set when the project is made. Drop camera files to add takes.");
             } else {
                 self.add_cameras(ctx, dropped);
             }

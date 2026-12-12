@@ -4,13 +4,15 @@
 
 use crate::native;
 use crate::whisper;
+use stagehand_core::master_project;
+use stagehand_core::probe::VideoInfo;
 use stagehand_core::project::{new_id, now_ms, slug, Angle, Project};
 use stagehand_core::store::{self, THUMB_STEP_MS, WAVE_STEP_MS};
 use stagehand_core::sync;
 use stagehand_core::transcript::{Transcript, Word};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
@@ -69,6 +71,98 @@ pub fn create_project(paths: &[String]) -> Result<(PathBuf, Project), String> {
     proj.export.dir = default_export_dir();
     store::save_project(&dir, &proj)?;
     Ok((dir, proj))
+}
+
+// ───────── music projects: a master track (the song) plus camera takes
+
+/// Waveform file id for the master track.
+pub const MASTER_WAVE: &str = "master";
+
+/// Song files the app accepts as a master track.
+pub fn is_audio_file(path: &str) -> bool {
+    matches!(Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(), Some("wav" | "aif" | "aiff" | "flac" | "mp3" | "m4a"))
+}
+
+fn native_probe(path: &Path) -> Result<VideoInfo, String> {
+    let p = native::probe(&path.to_string_lossy())?;
+    Ok(VideoInfo { duration_ms: p.duration_ms, width: p.width, height: p.height, fps: p.fps, has_audio: p.has_audio })
+}
+
+/// Create a music project from the song and the camera takes; call [`run_music_pipeline`] to sync it.
+pub fn create_music_project(master: &str, takes: &[String]) -> Result<(PathBuf, Project), String> {
+    let takes: Vec<PathBuf> = takes.iter().map(PathBuf::from).collect();
+    let (dir, mut proj) = master_project::create(Path::new(master), &takes, &native_probe)?;
+    proj.export.dir = default_export_dir();
+    store::save_project(&dir, &proj)?;
+    Ok((dir, proj))
+}
+
+/// Sync every take to the master with AVFoundation's decoder, saving waveforms on the way.
+/// Emits `sync` progress, then `synced`.
+fn music_sync(dir: &Path, emit: &Emit, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    let mut proj = store::load_project(dir)?;
+    let dstr = dir.to_string_lossy().to_string();
+    let master_path = proj.master.as_ref().map(|m| m.path.clone()).ok_or("this project has no song")?;
+    let ids: Vec<(String, String)> = proj.angles.iter().map(|a| (a.path.clone(), a.id.clone())).collect();
+    let files = proj.angles.iter().filter(|a| a.has_audio && a.sync_status != stagehand_core::project::SyncStatus::Manual).count() + 1;
+    let done = AtomicUsize::new(0);
+    emit("import-progress", json!({"dir": dstr, "stage": "sync", "pct": 0.0}));
+    let decode = |path: &Path| -> Result<Vec<f32>, String> {
+        let ps = path.to_string_lossy().to_string();
+        let pcm = native::decode_audio(&ps, &|_| cancel.load(Ordering::Relaxed))?;
+        let id = if ps == master_path { Some(MASTER_WAVE.to_string()) } else { ids.iter().find(|(p, _)| *p == ps).map(|(_, id)| id.clone()) };
+        if let Some(id) = id {
+            let _ = store::save_wave(dir, &id, &wave_of(&pcm));
+        }
+        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+        emit("import-progress", json!({"dir": dstr, "stage": "sync", "pct": (n as f64 / files as f64 * 95.0).min(95.0)}));
+        Ok(pcm)
+    };
+    master_project::sync(dir, &mut proj, &decode)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+    emit("import-progress", json!({"dir": dstr, "stage": "sync", "pct": 100.0}));
+    emit("import-progress", json!({"dir": dstr, "stage": "synced", "pct": 100.0}));
+    Ok(())
+}
+
+/// Preview stills for some cameras, in the background.
+fn spawn_thumbs(dir: &Path, angles: Vec<Angle>, emit: &Emit, cancel: &Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    let (dir, emit, cancel) = (dir.to_path_buf(), emit.clone(), cancel.clone());
+    let dstr = dir.to_string_lossy().to_string();
+    std::thread::spawn(move || {
+        let share = Mutex::new(vec![0.0f64; angles.len()]);
+        std::thread::scope(|sc| {
+            for (i, a) in angles.iter().enumerate() {
+                let (share, emit, cancel, dstr, dir) = (&share, &emit, &cancel, &dstr, &dir);
+                sc.spawn(move || {
+                    let d = dir.join("thumbs").join(&a.id);
+                    let _ = native::thumbs(&a.path, THUMB_STEP_MS as i32, 144, &d.to_string_lossy(), &|p| {
+                        let mut s = share.lock().unwrap();
+                        s[i] = p;
+                        let avg = s.iter().sum::<f64>() / s.len() as f64;
+                        drop(s);
+                        emit("import-progress", json!({"dir": dstr, "stage": "previews", "pct": avg}));
+                        cancel.load(Ordering::Relaxed)
+                    });
+                });
+            }
+        });
+        emit("import-progress", json!({"dir": dstr, "stage": "previews", "pct": 100.0}));
+    })
+}
+
+/// Everything after creating a music project: previews and sync to the song. No transcript.
+pub fn run_music_pipeline(dir: &Path, emit: &Emit, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    let proj = store::load_project(dir)?;
+    let dstr = dir.to_string_lossy().to_string();
+    let thumbs = spawn_thumbs(dir, proj.angles.clone(), emit, cancel);
+    music_sync(dir, emit, cancel)?;
+    emit("import-progress", json!({"dir": dstr, "stage": "ready", "pct": 100.0}));
+    let _ = thumbs.join();
+    emit("import-progress", json!({"dir": dstr, "stage": "done", "pct": 100.0}));
+    Ok(())
 }
 
 /// 20 ms loudness bins: dBFS -60..0 mapped to 0..255.
@@ -173,29 +267,7 @@ pub fn run_pipeline(dir: &Path, opts: &ImportOpts, emit: &Emit, cancel: &Arc<Ato
     let all: Vec<usize> = (0..proj.angles.len()).collect();
 
     // preview stills for every camera, alongside everything else
-    let thumbs = {
-        let (proj, dir, emit, cancel, dstr) = (proj.clone(), dir.to_path_buf(), emit.clone(), cancel.clone(), dstr.clone());
-        std::thread::spawn(move || {
-            let share = Mutex::new(vec![0.0f64; proj.angles.len()]);
-            std::thread::scope(|sc| {
-                for (i, a) in proj.angles.iter().enumerate() {
-                    let (share, emit, cancel, dstr, dir) = (&share, &emit, &cancel, &dstr, &dir);
-                    sc.spawn(move || {
-                        let d = dir.join("thumbs").join(&a.id);
-                        let _ = native::thumbs(&a.path, THUMB_STEP_MS as i32, 144, &d.to_string_lossy(), &|p| {
-                            let mut s = share.lock().unwrap();
-                            s[i] = p;
-                            let avg = s.iter().sum::<f64>() / s.len() as f64;
-                            drop(s);
-                            emit("import-progress", json!({"dir": dstr, "stage": "previews", "pct": avg}));
-                            cancel.load(Ordering::Relaxed)
-                        });
-                    });
-                }
-            });
-            emit("import-progress", json!({"dir": dstr, "stage": "previews", "pct": 100.0}));
-        })
-    };
+    let thumbs = spawn_thumbs(dir, proj.angles.clone(), emit, cancel);
 
     ev("audio", 0.0);
     let master = proj.audio.min(proj.angles.len() - 1);
@@ -257,6 +329,11 @@ pub fn add_angles(dir: &Path, paths: &[String], emit: &Emit, cancel: &Arc<Atomic
         proj.angles.push(a);
     }
     store::save_project(dir, &proj)?;
+    if proj.has_master() {
+        // music project: sync the new takes (and any not set by hand) to the song
+        let _ = spawn_thumbs(dir, proj.angles[first_new..].to_vec(), emit, cancel);
+        return music_sync(dir, emit, cancel);
+    }
     let news: Vec<usize> = (first_new..proj.angles.len()).collect();
     let placed: Vec<usize> = (0..first_new).filter(|&i| proj.angles[i].has_audio).collect();
     let needed: Vec<usize> = placed.iter().take(3).copied().chain(news.iter().copied()).collect();
@@ -293,6 +370,9 @@ pub fn add_angles(dir: &Path, paths: &[String], emit: &Emit, cancel: &Arc<Atomic
 /// Line the project's cameras up again (those not set by hand), keeping the edit.
 pub fn resync(dir: &Path, emit: &Emit, cancel: &Arc<AtomicBool>) -> Result<(), String> {
     let mut proj = store::load_project(dir)?;
+    if proj.has_master() {
+        return music_sync(dir, emit, cancel);
+    }
     let dstr = dir.to_string_lossy().to_string();
     let ev = |stage: &str, pct: f64| emit("import-progress", json!({"dir": dstr, "stage": stage, "pct": pct}));
     let all: Vec<usize> = (0..proj.angles.len()).collect();

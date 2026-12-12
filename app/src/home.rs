@@ -108,15 +108,15 @@ impl App {
             let cx = zone.center().x;
             let ty = if staged.is_empty() { zone.top() + 44.0 } else { zone.top() + 28.0 };
             self.icons.paint(ui, "film", Rect::from_center_size(pos2(cx, ty), vec2(32.0, 32.0)), TEXT);
-            let title = if staged.is_empty() { "Drop your camera files here" } else { "Drop more cameras" };
+            let title = if staged.is_empty() { "Drop your song and camera files here" } else { "Drop more files" };
             label(ui, pos2(cx, ty + 38.0), Align2::CENTER_CENTER, title, bold(16.0), TEXT);
             if staged.is_empty() {
-                label(ui, pos2(cx, ty + 62.0), Align2::CENTER_CENTER, "One MP4 or MOV per camera. They get lined up by their sound.", font(13.0), MUTED);
+                label(ui, pos2(cx, ty + 62.0), Align2::CENTER_CENTER, "MP4 or MOV per camera take. Add the mastered song (WAV, AIFF, FLAC…) to sync every take to it.", font(13.0), MUTED);
             }
-            let btn_w = text_w(ui, "Choose videos…", bold(13.0)) + 30.0;
+            let btn_w = text_w(ui, "Choose files…", bold(13.0)) + 30.0;
             let btn = Rect::from_center_size(pos2(cx, zone.bottom() - if staged.is_empty() { 48.0 } else { 26.0 }), vec2(btn_w, 34.0));
-            if primary(ui, Id::new("choose"), btn, "Choose videos…", None, "").clicked() {
-                if let Some(ps) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "m4v"]).pick_files() {
+            if primary(ui, Id::new("choose"), btn, "Choose files…", None, "").clicked() {
+                if let Some(ps) = rfd::FileDialog::new().add_filter("Video and song", &["mp4", "mov", "m4v", "wav", "aif", "aiff", "flac", "mp3", "m4a"]).pick_files() {
                     picked = ps.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 }
             }
@@ -124,14 +124,23 @@ impl App {
 
             // the cameras chosen so far
             if !staged.is_empty() {
+                let mut cam = 0usize;
                 for (i, f) in staged.iter().enumerate() {
                     let row = Rect::from_min_size(pos2(left, y), vec2(wrap_w, 40.0));
                     fill(ui, row, 10, PANEL);
                     border(ui, row, 10, LINE);
                     let badge = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(24.0, 24.0));
-                    fill(ui, badge, 7, alpha(angle_color(i), 0.22));
-                    border(ui, badge, 7, angle_color(i));
-                    label(ui, badge.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), angle_color(i));
+                    if crate::engine::is_audio_file(f) {
+                        // the song: the clock every take is synced to
+                        fill(ui, badge, 7, alpha(TEXT, 0.12));
+                        border(ui, badge, 7, TEXT);
+                        label(ui, badge.center(), Align2::CENTER_CENTER, "S", bold(12.0), TEXT);
+                    } else {
+                        fill(ui, badge, 7, alpha(angle_color(cam), 0.22));
+                        border(ui, badge, 7, angle_color(cam));
+                        label(ui, badge.center(), Align2::CENTER_CENTER, &letter(cam), bold(12.0), angle_color(cam));
+                        cam += 1;
+                    }
                     let name = ellipsize(ui, &file_name(f), font(13.0), wrap_w - 120.0);
                     label(ui, pos2(row.left() + 48.0, row.center().y), Align2::LEFT_CENTER, &name, font(13.0), TEXT);
                     let x = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(26.0, 26.0));
@@ -146,8 +155,15 @@ impl App {
                     y += 46.0;
                 }
                 y += 4.0;
-                let n = staged.len();
-                let label_txt = if n == 1 { "Start with 1 camera".to_string() } else { format!("Line up {n} cameras") };
+                let songs = staged.iter().filter(|f| crate::engine::is_audio_file(f)).count();
+                let n = staged.len() - songs;
+                let label_txt = if songs > 0 {
+                    format!("Sync {n} take{} to the song", if n == 1 { "" } else { "s" })
+                } else if n == 1 {
+                    "Start with 1 camera".to_string()
+                } else {
+                    format!("Line up {n} cameras")
+                };
                 let bw = text_w(ui, &label_txt, bold(13.0)) + 44.0;
                 let b = Rect::from_min_size(pos2(left, y), vec2(bw, 38.0));
                 if primary(ui, Id::new("start"), b, &label_txt, Some(&self.icons), "sync").clicked() {

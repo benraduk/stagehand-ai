@@ -197,20 +197,34 @@ fn refresh_edit(p: &mut Project) {
 
 /// Place a take by hand: an explicit offset, or one of its ambiguity candidates (0 = best).
 pub fn set_sync(dir: &Path, p: &mut Project, angle: usize, offset_ms: Option<i64>, candidate: Option<usize>) -> Result<i64, String> {
-    let a = p.angles.get_mut(angle).ok_or("no such take")?;
+    let a = p.angles.get(angle).ok_or("no such take")?;
     let off = match (offset_ms, candidate) {
         (Some(o), _) => o,
         (None, Some(c)) => a.candidates.get(c).map(|c| c.offset_ms).ok_or("that take has no such candidate")?,
         (None, None) => return Err("give an offset or a candidate".into()),
     };
-    a.offset_ms = off;
-    a.sync_status = SyncStatus::Manual;
-    a.sync_manual = true;
-    let dur = a.duration_ms;
-    a.coverage = vec![(off.max(0) as u64, (off + dur as i64).max(0) as u64)];
-    refresh_edit(p);
+    place(p, angle, off);
     store::save_project(dir, p)?;
     Ok(off)
+}
+
+/// Put a take at `offset_ms` on the master by hand (no saving): it becomes Manual, is shown, and
+/// keeps its place when the project is synced again.
+pub fn place(p: &mut Project, angle: usize, offset_ms: i64) {
+    let Some(a) = p.angles.get_mut(angle) else { return };
+    a.offset_ms = offset_ms;
+    a.sync_status = SyncStatus::Manual;
+    a.sync_manual = true;
+    a.coverage = vec![(offset_ms.max(0) as u64, (offset_ms + a.duration_ms as i64).max(0) as u64)];
+    refresh_edit(p);
+}
+
+/// Hand a take back to automatic sync (the next sync places it).
+pub fn unplace(p: &mut Project, angle: usize) {
+    if let Some(a) = p.angles.get_mut(angle) {
+        a.sync_status = SyncStatus::Unsynced;
+        a.sync_manual = false;
+    }
 }
 
 /// The report as the project stands now: the last sync's numbers, with the project's current

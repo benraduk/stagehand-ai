@@ -41,6 +41,8 @@ pub struct Editor {
     pub words: Vec<Word>,
     pub sents: Vec<Sentence>,
     pub waves: Vec<Option<Vec<u8>>>,
+    /// The song's waveform (music projects).
+    pub master_wave: Option<Vec<u8>>,
     /// Playhead, ms on the timeline.
     pub t: f64,
     pub sel: Option<usize>,
@@ -85,6 +87,7 @@ impl Editor {
             words,
             sents,
             waves,
+            master_wave: None,
             t: 0.0,
             sel: None,
             undo: Vec::new(),
