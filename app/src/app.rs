@@ -167,6 +167,7 @@ impl App {
         store::mark_current(&dir);
         let mut ed = Editor::new(dir.clone(), project, words, waves);
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
+        ed.beats = stagehand_core::master_project::load_beats(&dir);
         self.player.close();
         self.ed = Some(ed);
         self.sug_mtime = None;
@@ -196,6 +197,7 @@ impl App {
         ed.commit(|cur| *cur = p);
         ed.waves = waves;
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
+        ed.beats = stagehand_core::master_project::load_beats(&dir);
         ed.thumb_miss.clear();
         if with_words {
             if let Ok(t) = store::load_transcript(&dir) {
@@ -482,6 +484,18 @@ impl App {
 
     pub fn run_autocut(&mut self) {
         let Some(ed) = &mut self.ed else { return };
+        if ed.project.has_master() {
+            // music: cut on bar lines, rotating through the takes that cover each stretch
+            let Some(beats) = ed.beats.clone() else { return self.toast("The song's beats are not analysed yet: Sync again first") };
+            let sw = stagehand_core::beats::first_cut(&ed.project, &beats, ed.bars_per_shot.round().max(1.0) as usize);
+            if sw.is_empty() {
+                return self.toast("No synced takes to cut between");
+            }
+            ed.commit(|p| p.from_switches(&sw, &[]));
+            ed.sel = Some(0);
+            let n = ed.project.segs.len();
+            return self.toast(format!("Cut on the bar lines: {n} shots at {:.0} BPM", beats.bpm));
+        }
         let o = autocut::Opts { min_ms: (ed.min_shot_s * 1000.0) as u64, max_ms: (ed.max_shot_s * 1000.0) as u64, angles: Vec::new() };
         let total = ed.project.timeline_len();
         let sents = if ed.sents.is_empty() {

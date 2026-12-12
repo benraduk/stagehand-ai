@@ -117,18 +117,31 @@ impl App {
         // ── auto-cut
         section_title(ui, pos2(x, y), "Auto-cut");
         y += 22.0;
-        for l in wrap_lines(ui, "Rotates through your cameras, cutting on sentence starts. A quick first pass; ask Claude to direct it for a better one.", font(12.0), w, 4) {
+        let music = self.ed.as_ref().unwrap().project.has_master();
+        let blurb = if music {
+            match &self.ed.as_ref().unwrap().beats {
+                Some(b) => format!("Cuts on the bar lines of the song ({:.0} BPM), rotating through the takes that have footage there. A first pass to refine by hand or with Claude.", b.bpm),
+                None => "Cuts on the bar lines of the song once its beats are analysed (Sync again).".to_string(),
+            }
+        } else {
+            "Rotates through your cameras, cutting on sentence starts. A quick first pass; ask Claude to direct it for a better one.".to_string()
+        };
+        for l in wrap_lines(ui, &blurb, font(12.0), w, 4) {
             label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), MUTED);
             y += 17.0;
         }
         y += 8.0;
-        let (mut mn, mut mx) = {
-            let ed = self.ed.as_ref().unwrap();
-            (ed.min_shot_s, ed.max_shot_s)
-        };
-        y = slider_row(ui, "Shortest shot", &format!("{mn:.1}s"), x, y, w, &mut mn, 1.5, 12.0, 0.5, "sl_min");
-        y = slider_row(ui, "Longest shot", &format!("{mx:.1}s"), x, y, w, &mut mx, 3.0, 30.0, 0.5, "sl_max");
-        {
+        if music {
+            let mut bars = self.ed.as_ref().unwrap().bars_per_shot;
+            y = slider_row(ui, "Bars per shot", &format!("{}", bars.round() as i32), x, y, w, &mut bars, 1.0, 8.0, 1.0, "sl_bars");
+            self.ed.as_mut().unwrap().bars_per_shot = bars.round();
+        } else {
+            let (mut mn, mut mx) = {
+                let ed = self.ed.as_ref().unwrap();
+                (ed.min_shot_s, ed.max_shot_s)
+            };
+            y = slider_row(ui, "Shortest shot", &format!("{mn:.1}s"), x, y, w, &mut mn, 1.5, 12.0, 0.5, "sl_min");
+            y = slider_row(ui, "Longest shot", &format!("{mx:.1}s"), x, y, w, &mut mx, 3.0, 30.0, 0.5, "sl_max");
             let ed = self.ed.as_mut().unwrap();
             ed.min_shot_s = mn;
             ed.max_shot_s = mx.max(mn + 1.0);

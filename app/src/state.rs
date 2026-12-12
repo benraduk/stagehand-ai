@@ -69,6 +69,10 @@ pub struct Editor {
     pub editing_title: Option<String>,
     pub rename: Option<(usize, String)>,
     pub min_shot_s: f32,
+    /// Music projects: auto-cut changes shot every this many bars.
+    pub bars_per_shot: f32,
+    /// The song's beats (music projects), for auto-cut and the ruler.
+    pub beats: Option<stagehand_core::beats::Beats>,
     pub max_shot_s: f32,
     pub silence_ms: f32,
     pub follow: bool,
@@ -111,6 +115,8 @@ impl Editor {
             editing_title: None,
             rename: None,
             min_shot_s: 3.5,
+            bars_per_shot: 2.0,
+            beats: None,
             max_shot_s: 9.0,
             silence_ms: 700.0,
             follow: true,
