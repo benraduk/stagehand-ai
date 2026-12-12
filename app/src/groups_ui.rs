@@ -150,8 +150,8 @@ impl App {
                     let nr = Rect::from_min_size(pos2(sw.right() + 8.0, sw.top()), vec2(220.0, 32.0));
                     fill(ui, nr, 7, BG);
                     border(ui, nr, 7, LINE2);
-                    let te = egui::TextEdit::singleline(&mut setup.groups[gi].name).font(bold(13.0)).frame(egui::Frame::NONE).margin(vec2(10.0, 7.0)).hint_text("Group name");
-                    ui.put(nr, te);
+                    let te = egui::TextEdit::singleline(&mut setup.groups[gi].name).hint_text("Group name");
+                    field(ui, nr, te, bold(13.0), 10.0);
                     // count and trash
                     let tr = Rect::from_center_size(pos2(block.right() - 24.0, sw.center().y), vec2(24.0, 24.0));
                     let tresp = ui.interact(tr, Id::new(("grp_del", gi)), Sense::click());

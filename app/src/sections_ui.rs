@@ -213,7 +213,7 @@ impl App {
         border(ui, br, 7, LINE2);
         {
             let ed = self.ed.as_mut().unwrap();
-            ui.put(br, egui::TextEdit::singleline(&mut ed.ai_brief).font(font(12.5)).frame(egui::Frame::NONE).margin(vec2(10.0, 8.0)).hint_text("Brief (optional): e.g. favour the singer, fast in choruses"));
+            field(ui, br, egui::TextEdit::singleline(&mut ed.ai_brief).hint_text("Brief (optional): e.g. favour the singer, fast in choruses"), font(12.5), 12.0);
         }
         y += 32.0 + 10.0;
         let text = if busy { "Planning…" } else { "AI cut" };
@@ -405,14 +405,14 @@ impl App {
                 Some(s) => format!("In use: {s}"),
                 None => "Paste your key".to_string(),
             };
-            ui.put(kr, egui::TextEdit::singleline(&mut st.key).password(true).font(font(13.0)).frame(egui::Frame::NONE).margin(vec2(10.0, 8.0)).hint_text(hint));
+            field(ui, kr, egui::TextEdit::singleline(&mut st.key).password(true).hint_text(hint), font(13.0), 12.0);
             y += 34.0 + 14.0;
             label(ui, pos2(x, y + 7.0), Align2::LEFT_CENTER, "Model", bold(13.0), TEXT);
             y += 20.0;
             let mr = Rect::from_min_size(pos2(x, y), vec2(iw, 34.0));
             fill(ui, mr, 7, BG);
             border(ui, mr, 7, LINE2);
-            ui.put(mr, egui::TextEdit::singleline(&mut st.model).font(font(13.0)).frame(egui::Frame::NONE).margin(vec2(10.0, 8.0)).hint_text(llm::DEFAULT_MODEL));
+            field(ui, mr, egui::TextEdit::singleline(&mut st.model).hint_text(llm::DEFAULT_MODEL), font(13.0), 12.0);
             y += 34.0 + 10.0;
             for l in wrap_lines(ui, "A GEMINI_API_KEY in the environment or a .env file wins over the key saved here.", font(12.0), iw, 2) {
                 label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), HINT);
