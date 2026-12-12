@@ -171,6 +171,19 @@ static void set_rate(AVMutableVideoComposition *vc, NSDictionary *plan) {
     }
 }
 
+// A video track ends where its last footage ends, and nothing is rendered past the end of every
+// video track, so a song that runs on after the last take would export with the picture cut short.
+// An empty edit up to the end keeps the picture (black) running for the whole song.
+static void pad_video(AVMutableComposition *comp, CMTime end) {
+    AVMutableCompositionTrack *last = nil;
+    for (AVMutableCompositionTrack *t in [comp tracksWithMediaType:AVMediaTypeVideo]) {
+        if (!last || CMTimeCompare(CMTimeRangeGetEnd(t.timeRange), CMTimeRangeGetEnd(last.timeRange)) > 0) last = t;
+    }
+    if (!last) return;
+    CMTime tail = CMTimeRangeGetEnd(last.timeRange);
+    if (CMTimeCompare(end, tail) > 0) [last insertEmptyTimeRange:CMTimeRangeFromTimeToTime(tail, end)];
+}
+
 // The angle viewer: every camera at once, each fitted into its own cell of a grid, over the song.
 // One instruction spans the whole song; a camera with no footage at a moment leaves its cell black.
 static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, AVMutableVideoComposition **outVC) {
@@ -217,6 +230,7 @@ static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, 
         if (!at) at = [comp addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
         [at insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil];
     }
+    pad_video(comp, ms_time(outLen));
     AVMutableVideoCompositionInstruction *ins = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
     ins.timeRange = CMTimeRangeMake(kCMTimeZero, ms_time(outLen));
     ins.layerInstructions = layers;
@@ -286,6 +300,7 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
     NSMutableArray *filled = [NSMutableArray array];
     CMTime cursor = kCMTimeZero;
     CMTime end = ms_time([plan[@"outLen"] doubleValue]);
+    pad_video(comp, end);
     for (AVMutableVideoCompositionInstruction *ins in instructions) {
         if (CMTimeCompare(ins.timeRange.start, cursor) > 0) {
             AVMutableVideoCompositionInstruction *black = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
