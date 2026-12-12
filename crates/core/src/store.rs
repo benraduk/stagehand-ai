@@ -25,6 +25,21 @@ pub fn home() -> PathBuf {
     PathBuf::from(h).join("Stagehand Projects")
 }
 
+/// A new, unused project folder for `title` under [`home`].
+pub fn unique_dir(title: &str) -> PathBuf {
+    let base = home();
+    let s = crate::project::slug(title);
+    let mut i = 1;
+    loop {
+        let name = if i == 1 { format!("{s}.{EXT}") } else { format!("{s}-{i}.{EXT}") };
+        let p = base.join(name);
+        if !p.exists() {
+            return p;
+        }
+        i += 1;
+    }
+}
+
 pub fn project_file(dir: &Path) -> PathBuf {
     dir.join("project.json")
 }

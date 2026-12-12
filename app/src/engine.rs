@@ -16,17 +16,7 @@ use std::sync::{Arc, Mutex};
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 pub fn unique_dir(title: &str) -> PathBuf {
-    let base = store::home();
-    let s = slug(title);
-    let mut i = 1;
-    loop {
-        let name = if i == 1 { format!("{s}.{}", store::EXT) } else { format!("{s}-{i}.{}", store::EXT) };
-        let p = base.join(name);
-        if !p.exists() {
-            return p;
-        }
-        i += 1;
-    }
+    store::unique_dir(title)
 }
 
 pub fn default_export_dir() -> String {
@@ -392,9 +382,18 @@ pub fn out_fps(proj: &Project) -> u32 {
 /// The JSON the native layer builds its composition from.
 pub fn plan_json(proj: &Project, width: u32, height: u32, fps: u32) -> String {
     let plan = proj.plan();
-    let seg = |s: &stagehand_core::project::PlanSeg| json!({"out": s.out_ms, "src": s.src_ms, "len": s.len_ms, "angle": s.angle});
+    // the native layer only knows a list of files: the master track goes after the cameras
+    let master_index = proj.angles.len();
+    let seg = |s: &stagehand_core::project::PlanSeg| {
+        let angle = if s.angle == stagehand_core::project::MASTER { master_index } else { s.angle };
+        json!({"out": s.out_ms, "src": s.src_ms, "len": s.len_ms, "angle": angle})
+    };
+    let mut files: Vec<Value> = proj.angles.iter().map(|a| json!({"path": a.path})).collect();
+    if let Some(m) = &proj.master {
+        files.push(json!({"path": m.path}));
+    }
     json!({
-        "angles": proj.angles.iter().map(|a| json!({"path": a.path})).collect::<Vec<_>>(),
+        "angles": files,
         "video": plan.video.iter().map(seg).collect::<Vec<_>>(),
         "audio": plan.audio.iter().map(seg).collect::<Vec<_>>(),
         "outLen": plan.out_len,
