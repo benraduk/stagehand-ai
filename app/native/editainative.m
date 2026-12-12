@@ -214,22 +214,22 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
         return CMTimeCompare(a.timeRange.start, b.timeRange.start);
     }];
     NSMutableArray *filled = [NSMutableArray array];
-    CMTime at = kCMTimeZero;
+    CMTime cursor = kCMTimeZero;
     CMTime end = ms_time([plan[@"outLen"] doubleValue]);
     for (AVMutableVideoCompositionInstruction *ins in instructions) {
-        if (CMTimeCompare(ins.timeRange.start, at) > 0) {
+        if (CMTimeCompare(ins.timeRange.start, cursor) > 0) {
             AVMutableVideoCompositionInstruction *black = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
-            black.timeRange = CMTimeRangeFromTimeToTime(at, ins.timeRange.start);
+            black.timeRange = CMTimeRangeFromTimeToTime(cursor, ins.timeRange.start);
             black.layerInstructions = @[];
             black.backgroundColor = [NSColor blackColor].CGColor;
             [filled addObject:black];
         }
         [filled addObject:ins];
-        at = CMTimeRangeGetEnd(ins.timeRange);
+        cursor = CMTimeRangeGetEnd(ins.timeRange);
     }
-    if (CMTimeCompare(end, at) > 0) {
+    if (CMTimeCompare(end, cursor) > 0) {
         AVMutableVideoCompositionInstruction *black = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
-        black.timeRange = CMTimeRangeFromTimeToTime(at, end);
+        black.timeRange = CMTimeRangeFromTimeToTime(cursor, end);
         black.layerInstructions = @[];
         black.backgroundColor = [NSColor blackColor].CGColor;
         [filled addObject:black];
