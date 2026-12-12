@@ -13,6 +13,7 @@ extern "C" {
     ) -> *mut f32;
     fn ea_thumbs(path: *const c_char, step_ms: c_int, out_h: c_int, dir: *const c_char, cb: Option<extern "C" fn(f64, *mut c_void) -> c_int>, ud: *mut c_void) -> *mut c_char;
     fn ea_export(plan: *const c_char, out: *const c_char, codec: *const c_char, cb: Option<extern "C" fn(f64, *mut c_void) -> c_int>, ud: *mut c_void) -> *mut c_char;
+    fn ea_proxy(path: *const c_char, out: *const c_char, cb: Option<extern "C" fn(f64, *mut c_void) -> c_int>, ud: *mut c_void) -> *mut c_char;
     fn ea_trim_edit_menu();
     fn ea_free(p: *mut c_void);
     fn ea_player_new() -> *mut c_void;
@@ -104,6 +105,16 @@ pub fn export(plan: &str, out: &str, codec: &str, progress: Progress) -> Result<
     let (p, o, c) = (cstr(plan)?, cstr(out)?, cstr(codec)?);
     let cb: &Progress = &progress;
     match take(unsafe { ea_export(p.as_ptr(), o.as_ptr(), c.as_ptr(), Some(tramp), cb as *const Progress as *mut c_void) }) {
+        None => Ok(()),
+        Some(e) => Err(e),
+    }
+}
+
+/// A 720p H.264 copy of a camera file for editing, same timing as the original.
+pub fn proxy(path: &str, out: &str, progress: Progress) -> Result<(), String> {
+    let (p, o) = (cstr(path)?, cstr(out)?);
+    let cb: &Progress = &progress;
+    match take(unsafe { ea_proxy(p.as_ptr(), o.as_ptr(), Some(tramp), cb as *const Progress as *mut c_void) }) {
         None => Ok(()),
         Some(e) => Err(e),
     }

@@ -20,11 +20,13 @@ pub struct PlayerView {
     /// Show the angle viewer (every take at once) instead of the edit. Music projects only.
     pub grid: bool,
     applied_grid: Option<u64>,
+    /// Which proxies the current plan plays from; a change rebuilds it.
+    applied_videos: Vec<Option<String>>,
 }
 
 impl PlayerView {
     pub fn new() -> Self {
-        Self { native: Player::new(), tex: None, buf: Vec::new(), last_size: (0, 0), applied_rev: 0, seeks: 0, error: None, has_plan: false, grid: false, applied_grid: None }
+        Self { native: Player::new(), tex: None, buf: Vec::new(), last_size: (0, 0), applied_rev: 0, seeks: 0, error: None, has_plan: false, grid: false, applied_grid: None, applied_videos: Vec::new() }
     }
 
     /// Forget the open project.
@@ -36,6 +38,7 @@ impl PlayerView {
         self.error = None;
         self.grid = false;
         self.applied_grid = None;
+        self.applied_videos.clear();
     }
 
     pub fn playing(&self) -> bool {
@@ -80,6 +83,12 @@ impl PlayerView {
         if self.grid && !ed.project.has_master() {
             self.grid = false;
         }
+        // a proxy finished, or proxies were switched on or off: rebuild with the new files
+        if self.applied_videos.as_slice() != ed.preview_videos() && !ed.in_gesture() {
+            self.applied_videos = ed.preview_videos().to_vec();
+            self.applied_rev = 0;
+            self.applied_grid = None;
+        }
         if self.grid {
             // the angle viewer only changes when the takes or their places do, not on every cut
             let key = engine::grid_key(&ed.project);
@@ -89,7 +98,7 @@ impl PlayerView {
             self.applied_grid = Some(key);
             self.applied_rev = 0;
             let (w, h) = engine::frame_size(&ed.project, 720);
-            let json = engine::grid_plan_json(&ed.project, w, h, engine::out_fps(&ed.project).preview());
+            let json = engine::grid_plan_json(&ed.project, w, h, engine::out_fps(&ed.project).preview(), ed.preview_videos());
             match self.native.set_plan(&json, ed.t) {
                 Ok(()) => {
                     self.has_plan = true;
@@ -117,7 +126,7 @@ impl PlayerView {
         }
         // a half-size render is plenty for the preview and much lighter than the camera's own size
         let (w, h) = engine::frame_size(&ed.project, 720);
-        let json = engine::plan_json(&ed.project, w, h, engine::out_fps(&ed.project).preview());
+        let json = engine::plan_json(&ed.project, w, h, engine::out_fps(&ed.project).preview(), ed.preview_videos());
         match self.native.set_plan(&json, ed.plan.t_to_out(ed.t as u64) as f64) {
             Ok(()) => {
                 self.has_plan = true;
