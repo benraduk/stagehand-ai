@@ -10,7 +10,7 @@
 //! timeline is exactly as long as the song, every angle's `offset_ms` says where its first frame
 //! sits on the song, and the sound of the edit is always the master, never a camera microphone.
 
-pub use crate::groups::{Group, Pick, TopSeg};
+pub use crate::groups::{Group, Level, Pick, Shot, TopSeg};
 use serde::{Deserialize, Serialize};
 
 pub const MIN_SEG_MS: u64 = 120;

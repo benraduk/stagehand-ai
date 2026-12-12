@@ -4,6 +4,7 @@ mod app;
 mod cli;
 mod editor;
 mod engine;
+mod groups_ui;
 mod home;
 mod icons;
 mod inspector;

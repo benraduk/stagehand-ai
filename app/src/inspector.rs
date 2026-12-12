@@ -9,7 +9,7 @@ use crate::home::ellipsize;
 use crate::state::Tab;
 use crate::theme::*;
 use stagehand_core::master_project;
-use stagehand_core::project::{letter, SyncStatus};
+use stagehand_core::project::{letter, Level, Pick, SyncStatus};
 use stagehand_core::sync::GOOD_SCORE;
 
 impl App {
@@ -56,7 +56,11 @@ impl App {
             let ed = self.ed.as_ref().unwrap();
             (ed.sel_seg(), ed.project.angles.len())
         };
-        match sel {
+        let grouped = self.ed.as_ref().unwrap().project.grouped();
+        if grouped {
+            y = self.selected_group_shot(ui, x, y, w);
+        }
+        match sel.filter(|_| !grouped) {
             Some(s) => {
                 let idx = self.ed.as_ref().unwrap().sel.unwrap();
                 label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &format!("{} – {}  ·  {:.1}s", fmt(s.start_ms as f64, true), fmt(s.end_ms as f64, true), s.len() as f64 / 1000.0), mono(12.0), LABEL);
@@ -105,6 +109,7 @@ impl App {
                 label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Delete closes the gap. ⌘Z brings it back.", font(11.5), MUTED);
                 y += 22.0;
             }
+            None if grouped => {}
             None => {
                 label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Click a shot in the timeline.", font(12.5), MUTED);
                 y += 28.0;
@@ -115,10 +120,24 @@ impl App {
         y += 18.0;
 
         // ── auto-cut
-        section_title(ui, pos2(x, y), "Auto-cut");
+        let ac_title = match self.ed.as_ref().unwrap().level() {
+            Level::Group(g) if self.ed.as_ref().unwrap().project.grouped() => format!("Auto-cut · {}", self.ed.as_ref().unwrap().project.groups[g].name),
+            _ if self.ed.as_ref().unwrap().project.grouped() => "Auto-cut · groups".to_string(),
+            _ => "Auto-cut".to_string(),
+        };
+        section_title(ui, pos2(x, y), &ac_title);
         y += 22.0;
         let music = self.ed.as_ref().unwrap().project.has_master();
-        let blurb = if music {
+        let level = self.ed.as_ref().unwrap().level();
+        let blurb = if grouped {
+            match level {
+                Level::Group(g) => {
+                    let name = self.ed.as_ref().unwrap().project.groups[g].name.clone();
+                    format!("Cuts between {name}'s cameras on the bar lines. The cuts between groups stay as they are.")
+                }
+                Level::Song => "Cuts between the groups on the bar lines. Each group keeps its own cut; step into a group to auto-cut its cameras.".to_string(),
+            }
+        } else if music {
             match &self.ed.as_ref().unwrap().beats {
                 Some(b) => format!("Cuts on the bar lines of the song ({:.0} BPM), rotating through the takes that have footage there. A first pass to refine by hand or with Claude.", b.bpm),
                 None => "Cuts on the bar lines of the song once its beats are analysed (Sync again).".to_string(),
@@ -214,6 +233,71 @@ impl App {
             self.modal = crate::app::Modal::Connect { result: None, mcp_path: App::mcp_path(), mcp_exists: std::path::Path::new(&App::mcp_path()).exists() };
         }
         y + 32.0
+    }
+
+    /// Camera groups: the selected shot at the level being edited, with a chip per choice.
+    fn selected_group_shot(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        let (sel, idx, choices, level) = {
+            let ed = self.ed.as_ref().unwrap();
+            (ed.sel_shot(), ed.sel, ed.choices(), ed.level())
+        };
+        let (Some(s), Some(_)) = (sel, idx) else {
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Click a shot in the timeline.", font(12.5), MUTED);
+            return y + 28.0;
+        };
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &format!("{} – {}  ·  {:.1}s", fmt(s.start_ms as f64, true), fmt(s.end_ms as f64, true), s.len() as f64 / 1000.0), mono(12.0), LABEL);
+        y += 26.0;
+        let per = choices.len().clamp(1, 4);
+        let bw = ((w - 6.0 * (per as f32 - 1.0)) / per as f32).max(40.0);
+        let mut set: Option<Pick> = None;
+        for (k, &c) in choices.iter().enumerate() {
+            let (col_i, row) = (k % per, k / per);
+            let r = Rect::from_min_size(pos2(x + col_i as f32 * (bw + 6.0), y + row as f32 * 38.0), vec2(bw, 32.0));
+            let (badge, col, name) = crate::timeline::pick_look(&self.ed.as_ref().unwrap().project, level, c);
+            let on = s.pick == c;
+            let resp = ui.interact(r, Id::new(("shot_pick", k)), Sense::click());
+            fill(ui, r, 8, if on { col } else if resp.hovered() { RAISE } else { PANEL2 });
+            border(ui, r, 8, if on { col } else { LINE });
+            let b = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(18.0, 16.0));
+            fill(ui, b, 4, if on { ON_BADGE } else { col });
+            label(ui, b.center(), Align2::CENTER_CENTER, &badge, bold(10.5), if on { col } else { ON_BADGE });
+            // short name: a group's first word ("Sam · Vocals" shows "Sam")
+            let short = if matches!(c, Pick::Group(_)) { name.split(|ch: char| ch == '·' || ch == '-').next().unwrap_or(&name).trim().to_string() } else { name };
+            let nm = ellipsize(ui, &short, font(11.5), r.width() - 34.0);
+            label(ui, pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, &nm, if on { bold(11.5) } else { font(11.5) }, if on { ON_BADGE } else { LABEL });
+            if resp.clicked() {
+                set = Some(c);
+            }
+        }
+        y += ((choices.len() + per - 1) / per) as f32 * 38.0 + 4.0;
+        if let Some(c) = set {
+            let ed = self.ed.as_mut().unwrap();
+            ed.commit(|p| p.set_shot(level, s.start_ms, s.end_ms, c));
+            ed.sel = ed.project.shot_at(level, s.start_ms);
+        }
+        let sw = pill_size(ui, "Split at playhead", true).x;
+        let r = Rect::from_min_size(pos2(x, y), vec2(sw, 28.0));
+        if pill(ui, Id::new("i_split"), r, "Split at playhead", false, true, true).clicked() {
+            self.split_here();
+        }
+        let dw = pill_size(ui, "Delete shot", true).x;
+        let r2 = Rect::from_min_size(pos2(r.right() + 8.0, y), vec2(dw, 28.0));
+        if pill(ui, Id::new("i_del"), r2, "Delete shot", false, true, true).clicked() {
+            self.delete_selected();
+        }
+        y += 28.0 + 6.0;
+        let hint = match level {
+            Level::Group(g) => {
+                let ed = self.ed.as_ref().unwrap();
+                format!("Press 1–{} to cut between {}'s cameras. Esc goes back to the song.", ed.project.groups[g].members.len().min(9), ed.project.groups[g].name)
+            }
+            Level::Song => "Double-click a group, or press Enter, to cut inside it.".to_string(),
+        };
+        for l in wrap_lines(ui, &hint, font(11.5), w, 3) {
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(11.5), MUTED);
+            y += 16.0;
+        }
+        y + 6.0
     }
 
     fn tab_sync(&mut self, ctx: &egui::Context, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {

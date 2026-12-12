@@ -47,6 +47,17 @@ pub fn angle_color(i: usize) -> Color32 {
     ANGLE[i % ANGLE.len()]
 }
 
+/// A camera group's colour.
+pub fn group_color(c: u8) -> Color32 {
+    ANGLE[c as usize % ANGLE.len()]
+}
+/// A camera inside a group: the group's colour, a little lighter or darker per camera.
+pub fn member_color(group: Color32, k: usize) -> Color32 {
+    let a = [1.0, 0.72, 0.5, 0.86, 0.62][k % 5];
+    let mix = |c: u8| (c as f32 * a + 10.0 * (1.0 - a)) as u8;
+    Color32::from_rgb(mix(group.r()), mix(group.g()), mix(group.b()))
+}
+
 pub fn font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }

@@ -91,14 +91,14 @@ impl PlayerView {
         }
         if self.grid {
             // the angle viewer only changes when the takes or their places do, not on every cut
-            let key = engine::grid_key(&ed.project);
+            let key = engine::grid_key(&ed.project, ed.level());
             if self.applied_grid == Some(key) || ed.in_gesture() {
                 return;
             }
             self.applied_grid = Some(key);
             self.applied_rev = 0;
             let (w, h) = engine::frame_size(&ed.project, 720);
-            let json = engine::grid_plan_json(&ed.project, w, h, engine::out_fps(&ed.project).preview(), ed.preview_videos());
+            let json = engine::grid_plan_json(&ed.project, ed.level(), w, h, engine::out_fps(&ed.project).preview(), ed.preview_videos());
             match self.native.set_plan(&json, ed.t) {
                 Ok(()) => {
                     self.has_plan = true;

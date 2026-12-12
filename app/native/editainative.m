@@ -298,6 +298,8 @@ static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, 
     NSMutableArray *layers = [NSMutableArray array];
     AVAssetTrack *filler = nil;
     double cw = RW / cols, ch = RH / rows, pad = 2.0;
+    // one composition track per (cell, take): a group's cell reuses its takes' tracks across its cuts
+    NSMutableDictionary<NSString *, AVMutableCompositionTrack *> *tracks = [NSMutableDictionary dictionary];
     for (NSDictionary *s in video) {
         int ai = [s[@"angle"] intValue];
         if (ai < 0 || ai >= (int)angles.count) continue;
@@ -305,11 +307,26 @@ static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, 
         if (!src) continue;
         if (!filler) filler = src;
         int col = 0, row = 0;
-        for (NSDictionary *c in grid[@"cells"]) {
-            if ([c[@"angle"] intValue] == ai) { col = [c[@"col"] intValue]; row = [c[@"row"] intValue]; }
+        NSArray *cells = grid[@"cells"];
+        if (s[@"cell"]) {
+            // the cell is given (camera groups: one cell plays a group's own cut, so many takes)
+            int k = [s[@"cell"] intValue];
+            if (k >= 0 && k < (int)cells.count) { col = [cells[k][@"col"] intValue]; row = [cells[k][@"row"] intValue]; }
+        } else {
+            for (NSDictionary *c in cells) {
+                if ([c[@"angle"] intValue] == ai) { col = [c[@"col"] intValue]; row = [c[@"row"] intValue]; }
+            }
         }
-        AVMutableCompositionTrack *ct = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
-        if (![ct insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil]) continue;
+        NSString *key = [NSString stringWithFormat:@"%d:%d", col + row * cols, ai];
+        AVMutableCompositionTrack *ct = tracks[key];
+        BOOL fresh = (ct == nil);
+        if (fresh) ct = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
+        if (![ct insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil]) {
+            if (fresh) [comp removeTrack:ct];
+            continue;
+        }
+        if (!fresh) continue;
+        tracks[key] = ct;
         CGSize nat = src.naturalSize;
         CGAffineTransform t = src.preferredTransform;
         CGRect b = CGRectApplyAffineTransform(CGRectMake(0, 0, nat.width, nat.height), t);
