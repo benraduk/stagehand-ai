@@ -364,6 +364,76 @@ static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, 
     return nil;
 }
 
+// ---------------------------------------------------------------- transitions
+//
+// Drawn with AVFoundation's own layer ramps (opacity and crop), so the player and the exporter share
+// one composition and need no custom compositor:
+//   fade       the outgoing take on top, fading out over the incoming one (cross dissolve)
+//   fadeblack  the outgoing take fades out to the background before the cut and the incoming one
+//   fadewhite  fades in from it after the cut (black, or white for fadewhite)
+//   wipeleft   the incoming take is revealed from the right edge, the edge travelling left
+//   wiperight  the incoming take is revealed from the left edge, the edge travelling right
+
+// Does this transition show both takes at once (so each needs footage across the cut)?
+static BOOL overlaps(NSDictionary *x) {
+    NSString *k = x[@"kind"];
+    return ![k isEqualToString:@"fadeblack"] && ![k isEqualToString:@"fadewhite"];
+}
+
+static AVMutableVideoCompositionLayerInstruction *layer_at(AVMutableCompositionTrack *ct, NSValue *xf, CMTime at) {
+    CGAffineTransform f = CGAffineTransformIdentity;
+    [xf getValue:&f];
+    AVMutableVideoCompositionLayerInstruction *li = [AVMutableVideoCompositionLayerInstruction videoCompositionLayerInstructionWithAssetTrack:ct];
+    [li setTransform:f atTime:at];
+    return li;
+}
+
+static AVMutableVideoCompositionInstruction *instruction(CMTime a, CMTime b, NSArray *layers, CGColorRef bg) {
+    AVMutableVideoCompositionInstruction *ins = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
+    ins.timeRange = CMTimeRangeFromTimeToTime(a, b);
+    ins.layerInstructions = layers;
+    ins.backgroundColor = bg;
+    return ins;
+}
+
+static NSString *add_transition(NSDictionary *x, NSDictionary<NSNumber *, AVMutableCompositionTrack *> *vtracks, NSDictionary<NSNumber *, NSValue *> *xforms, double RW, double RH, NSMutableArray *instructions) {
+    NSString *kind = x[@"kind"];
+    NSNumber *from = x[@"from"], *to = x[@"to"];
+    AVMutableCompositionTrack *ft = vtracks[from], *tt = vtracks[to];
+    if (!ft || !tt || !xforms[from] || !xforms[to]) return @"a transition names a camera that is not in the edit";
+    double c = [x[@"out"] doubleValue], b = [x[@"before"] doubleValue], a = [x[@"after"] doubleValue];
+    CMTime s = ms_time(c - b), m = ms_time(c), e = ms_time(c + a);
+    CGColorRef black = [NSColor blackColor].CGColor;
+    if (!overlaps(x)) {
+        CGColorRef bg = [kind isEqualToString:@"fadewhite"] ? [NSColor whiteColor].CGColor : black;
+        AVMutableVideoCompositionLayerInstruction *lo = layer_at(ft, xforms[from], s);
+        [lo setOpacityRampFromStartOpacity:1.0 toEndOpacity:0.0 timeRange:CMTimeRangeFromTimeToTime(s, m)];
+        AVMutableVideoCompositionLayerInstruction *lin = layer_at(tt, xforms[to], m);
+        [lin setOpacityRampFromStartOpacity:0.0 toEndOpacity:1.0 timeRange:CMTimeRangeFromTimeToTime(m, e)];
+        [instructions addObject:instruction(s, m, @[lo], bg)];
+        [instructions addObject:instruction(m, e, @[lin], bg)];
+        return nil;
+    }
+    CMTimeRange r = CMTimeRangeFromTimeToTime(s, e);
+    AVMutableVideoCompositionLayerInstruction *lo = layer_at(ft, xforms[from], s), *lin = layer_at(tt, xforms[to], s);
+    if ([kind isEqualToString:@"wipeleft"] || [kind isEqualToString:@"wiperight"]) {
+        // the crop is in the take's own pixels (before its fit-to-frame transform): map the part of
+        // the output being revealed back through the inverse transform
+        BOOL left = [kind isEqualToString:@"wipeleft"];
+        CGRect start = left ? CGRectMake(RW - 1.0, 0, 1.0, RH) : CGRectMake(0, 0, 1.0, RH);
+        CGAffineTransform f = CGAffineTransformIdentity;
+        [xforms[to] getValue:&f];
+        CGAffineTransform inv = CGAffineTransformInvert(f);
+        [lin setCropRectangleRampFromStartCropRectangle:CGRectApplyAffineTransform(start, inv) toEndCropRectangle:CGRectApplyAffineTransform(CGRectMake(0, 0, RW, RH), inv) timeRange:r];
+        [instructions addObject:instruction(s, e, @[lin, lo], black)];
+        return nil;
+    }
+    // fade (an unknown kind is drawn as a dissolve rather than failing the export)
+    [lo setOpacityRampFromStartOpacity:1.0 toEndOpacity:0.0 timeRange:r];
+    [instructions addObject:instruction(s, e, @[lo, lin], black)];
+    return nil;
+}
+
 // Builds one composition out of every camera plus the sound, with a video instruction per shot that
 // shows only that shot's camera, fitted into the output frame. Used by both the player and the exporter,
 // so what you see is what you export.
@@ -376,7 +446,27 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
     NSMutableDictionary<NSNumber *, AVMutableCompositionTrack *> *vtracks = [NSMutableDictionary dictionary];
     NSMutableArray *instructions = [NSMutableArray array];
     AVAssetTrack *filler = nil;
-    for (NSDictionary *s in video) {
+    // Transitions (music projects) come fully resolved from the core: each is centred on a cut at
+    // `out`; the outgoing take runs on `after` ms past it and the incoming one starts `before` ms
+    // early. The core's clamps guarantee those extra pieces never collide on a take's track.
+    NSArray *transitions = [plan[@"transitions"] isKindOfClass:[NSArray class]] ? plan[@"transitions"] : @[];
+    NSArray *pieces = video;
+    if (transitions.count) {
+        NSMutableArray *all = [NSMutableArray arrayWithArray:video];
+        for (NSDictionary *x in transitions) {
+            if (!overlaps(x)) continue;
+            double c = [x[@"out"] doubleValue], b = [x[@"before"] doubleValue], a = [x[@"after"] doubleValue];
+            [all addObject:@{@"angle": x[@"from"], @"out": @(c), @"src": x[@"fromSrc"], @"len": @(a), @"ext": @YES}];
+            [all addObject:@{@"angle": x[@"to"], @"out": @(c - b), @"src": x[@"toSrc"], @"len": @(b), @"ext": @YES}];
+        }
+        // each take's track is filled in time order, so every insert lands at or after its end
+        [all sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *p1, NSDictionary *p2) {
+            return [@([p1[@"out"] doubleValue]) compare:@([p2[@"out"] doubleValue])];
+        }];
+        pieces = all;
+    }
+    NSMutableDictionary<NSNumber *, NSValue *> *xforms = [NSMutableDictionary dictionary];
+    for (NSDictionary *s in pieces) {
         int ai = [s[@"angle"] intValue];
         if (ai < 0 || ai >= (int)angles.count) continue;
         AVURLAsset *asset = open_asset(video_path(angles[ai]));
@@ -397,13 +487,27 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
         CGAffineTransform f = CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(-b.origin.x, -b.origin.y));
         f = CGAffineTransformConcat(f, CGAffineTransformMakeScale(sc, sc));
         f = CGAffineTransformConcat(f, CGAffineTransformMakeTranslation((RW - b.size.width * sc) / 2.0, (RH - b.size.height * sc) / 2.0));
+        xforms[@(ai)] = [NSValue valueWithBytes:&f objCType:@encode(CGAffineTransform)];
+        if (s[@"ext"]) continue; // a transition's extra footage: its instruction is added below
+        // a transition at either end of this shot takes over that end
+        double a0 = out, a1 = out + len;
+        for (NSDictionary *x in transitions) {
+            double c = [x[@"out"] doubleValue];
+            if (llround(c) == llround(out)) a0 = c + [x[@"after"] doubleValue];
+            if (llround(c) == llround(out + len)) a1 = c - [x[@"before"] doubleValue];
+        }
+        if (a1 <= a0) continue;
         AVMutableVideoCompositionLayerInstruction *li = [AVMutableVideoCompositionLayerInstruction videoCompositionLayerInstructionWithAssetTrack:ct];
-        [li setTransform:f atTime:ms_time(out)];
+        [li setTransform:f atTime:ms_time(a0)];
         AVMutableVideoCompositionInstruction *ins = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
-        ins.timeRange = CMTimeRangeMake(ms_time(out), ms_time(len));
+        ins.timeRange = CMTimeRangeMake(ms_time(a0), ms_time(a1 - a0));
         ins.layerInstructions = @[li];
         ins.backgroundColor = [NSColor blackColor].CGColor;
         [instructions addObject:ins];
+    }
+    for (NSDictionary *x in transitions) {
+        NSString *err = add_transition(x, vtracks, xforms, RW, RH, instructions);
+        if (err) return err;
     }
     AVMutableCompositionTrack *at = nil;
     for (NSDictionary *s in audio) {
