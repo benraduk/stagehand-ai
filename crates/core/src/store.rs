@@ -191,7 +191,25 @@ pub struct Suggestion {
     /// where their cut survives).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transitions: Option<Vec<crate::project::Transition>>,
+    /// The project default that goes with `transitions` (applied only when `transitions` is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_transition: Option<crate::project::TransitionStyle>,
 }
+/// Apply a suggestion to a project the way the app does (shots, groups, transitions).
+pub fn apply_suggestion(p: &mut crate::project::Project, sug: Suggestion) {
+    if let Some(g) = sug.groups {
+        p.groups = g;
+        p.top = sug.top;
+    }
+    p.segs = sug.segs;
+    if let Some(t) = sug.transitions {
+        p.transitions = t;
+        p.default_transition = sug.default_transition;
+    }
+    p.prune_transitions();
+    p.applied_rev = sug.rev;
+}
+
 pub fn load_suggestion(dir: &Path) -> Suggestion {
     read_json(&dir.join("suggestions.json")).unwrap_or_default()
 }

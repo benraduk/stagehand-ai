@@ -15,6 +15,15 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+/// JSON schema of a transition in `set_edit` (used for a switch's and the default).
+fn transition_schema() -> Value {
+    serde_json::json!({"type":"object","description":"Music projects: a transition centred on the cut (the song and the cut time never move). Short handles shrink it; with no footage either side it stays a hard cut.","properties":{
+            "kind":{"type":"string","enum":["cut","fade","fadeblack","fadewhite","wipeleft","wiperight"],"description":"fade = cross dissolve, fadeblack/fadewhite = dip to black/white, wipes; cut = hard cut."},
+            "frames":{"type":"integer","description":"Length in output frames (default 8; 4, 8, 12 or 24 are typical)."},
+            "ms":{"type":"number","description":"Length in ms (alternative to frames)."}
+        }})
+}
+
 const INSTRUCTIONS: &str = "Stagehand is a multi-camera video editor. The user has dropped several camera angles of the same \
 recording into the app; they are already lined up by audio, so every angle shares one timeline (seconds). You are the director: \
 decide which camera is on screen at each moment. Workflow: (1) get_project for the angles (letters A, B, C...) and length; \
@@ -32,6 +41,8 @@ runs the whole song and nothing is ever removed (no `remove`, no remove_silences
 get_song for the tempo and the numbered bars, and which bars each take covers. Cut on bar lines (switch with `bar`), usually every \
 1-4 bars, faster in choruses and slower in verses; get_frames shows what each take looks like. auto_cut gives a first pass on the \
 bar lines (`bars` per shot) to refine with set_edit. Cuts land on frame boundaries of the output. \
+Transitions (music projects): most cuts should stay hard cuts; give a switch a `transition` (fade, fadeblack, fadewhite, wipeleft, \
+wiperight; `frames`, default 8) only where it helps, such as a section change, and get_edit shows what will be drawn. \
 Camera groups (nested multicam): set_groups bundles takes, usually one group per band member (suggest: true guesses them from \
 file names). Each group has its own cut over the whole song that keeps running while the group is off screen; the main cut \
 switches between groups and loose takes. set_edit and auto_cut with `group` cut inside one group; without it they cut the main \
@@ -120,15 +131,17 @@ fn tools() -> Value {
       },
       {
         "name": "set_edit",
-        "description": "Replace the camera choices for the whole timeline. `switches` are points where the picture changes to a camera and stays until the next point (the first should be at 0). `remove` ripple-deletes ranges (dead air, retakes; not allowed in music projects, where the edit is always the whole song). Gaps the user already cut stay cut unless `reset` is true. The result appears live in the app as one undoable step.",
+        "description": "Replace the camera choices for the whole timeline. `switches` are points where the picture changes to a camera and stays until the next point (the first should be at 0). `remove` ripple-deletes ranges (dead air, retakes; not allowed in music projects, where the edit is always the whole song). Gaps the user already cut stay cut unless `reset` is true. Music projects: a switch's `transition` is the transition into it (centred on the cut; the song and the cut time never move), and `default_transition` applies to every cut without one; a transition already on a cut that survives at the same time is kept. The result appears live in the app as one undoable step.",
         "inputSchema": {"type":"object","required":["switches"],"properties":{
           "project":{"type":"string"},
           "switches":{"type":"array","items":{"type":"object","required":["angle"],"properties":{
             "at_s":{"type":"number","description":"Seconds on the timeline."},
             "sentence":{"type":"integer","description":"Sentence id to cut at its start (alternative to at_s)."},
             "bar":{"type":"integer","description":"Music projects: bar number (from get_song) to cut at its first beat (alternative to at_s)."},
-            "angle":{"type":"string","description":"Letter (A, B...) or name. With camera groups: also a group name on the main cut."}
+            "angle":{"type":"string","description":"Letter (A, B...) or name. With camera groups: also a group name on the main cut."},
+            "transition":transition_schema()
           }}},
+          "default_transition":transition_schema(),
           "group":{"type":"string","description":"Camera groups: cut inside this group (its own cut over the whole song) instead of the main cut."},
           "remove":{"type":"array","items":{"type":"object","properties":{
             "from_s":{"type":"number"},"to_s":{"type":"number"},
@@ -637,6 +650,13 @@ fn tool_get_edit(args: &Value) -> Result<Value, String> {
             }
         }
     }
+    let tr = crate::transitions::summary(p);
+    if !tr.is_empty() {
+        s.push_str("\nTransitions (into the shot starting then; other cuts are hard cuts):\n");
+        for l in tr {
+            s.push_str(&format!("  {l}\n"));
+        }
+    }
     let gp = gaps(p);
     if !gp.is_empty() {
         s.push_str("removed: ");
@@ -646,12 +666,31 @@ fn tool_get_edit(args: &Value) -> Result<Value, String> {
     Ok(text_result(s))
 }
 
+/// `{"kind": "fade", "frames": 8}` or `{"kind": "fade", "ms": 320}`: a kind (default fade) and a
+/// length (default 8 frames). `"kind": "cut"` means a hard cut.
+fn transition_style(v: &Value, fps: crate::timebase::Fps) -> Result<crate::transitions::TransitionStyle, String> {
+    use crate::transitions::{frames_to_ms, TransitionKind, TransitionStyle, DEFAULT_FRAMES};
+    let names = || TransitionKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>().join(", ");
+    let kind = match v.get("kind").and_then(Value::as_str) {
+        Some(k) => TransitionKind::parse(k).ok_or_else(|| format!("Unknown transition \"{k}\" (use {}).", names()))?,
+        None if v.is_string() => TransitionKind::parse(v.as_str().unwrap_or("")).ok_or_else(|| format!("Unknown transition (use {}).", names()))?,
+        None => TransitionKind::Fade,
+    };
+    let dur_ms = match (v.get("frames").and_then(Value::as_f64), v.get("ms").and_then(Value::as_f64)) {
+        (Some(f), _) => frames_to_ms(fps, f.round().clamp(0.0, 120.0) as u64),
+        (None, Some(ms)) => ms.round().clamp(0.0, 5_000.0) as u64,
+        _ => frames_to_ms(fps, DEFAULT_FRAMES),
+    };
+    Ok(TransitionStyle { kind, dur_ms: if kind == TransitionKind::Cut { 0 } else { dur_ms } })
+}
+
 /// Write `p.segs` as the next suggestion for the app to apply.
 fn publish(l: &Loaded, p: &Project, note: &str) -> Result<String, String> {
     let prev = store::load_suggestion(&l.dir);
     let rev = prev.rev.max(l.p.applied_rev) + 1;
     let (groups, top, transitions) = if p.has_master() { (Some(p.groups.clone()), p.top.clone(), Some(p.transitions.clone())) } else { (None, Vec::new(), None) };
-    store::save_suggestion(&l.dir, &store::Suggestion { rev, segs: p.segs.clone(), note: note.to_string(), groups, top, transitions })?;
+    let default_transition = p.default_transition;
+    store::save_suggestion(&l.dir, &store::Suggestion { rev, segs: p.segs.clone(), note: note.to_string(), groups, top, transitions, default_transition })?;
     Ok(format!("Saved: {} shots, {} long (was {}). It appears in Stagehand now; the user can undo with ⌘Z.", p.segs.len(), fmt_ts(p.out_len()), fmt_ts(l.p.out_len())))
 }
 
@@ -678,6 +717,12 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
         None => None,
     };
     let mut switches = Vec::new();
+    let mut wanted: Vec<(u64, crate::transitions::TransitionStyle)> = Vec::new();
+    let default_tr = match args.get("default_transition") {
+        Some(_) if !music => return Err("Transitions are for music projects.".into()),
+        Some(v) => Some(transition_style(v, crate::timebase::project_fps(&l.p))?),
+        None => None,
+    };
     let mut picks: Vec<(u64, Pick, Option<usize>)> = Vec::new();
     let grouped = l.p.grouped() && in_group.is_none();
     for s in sw_in {
@@ -699,6 +744,12 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
             (None, None, Some(n)) => bar_ms(bt.as_ref().ok_or("no beats")?, n)?,
             _ => return Err(if music { "Each switch needs at_s or bar." } else { "Each switch needs at_s or sentence." }.into()),
         };
+        if let Some(v) = s.get("transition") {
+            if !music {
+                return Err("Transitions are for music projects.".into());
+            }
+            wanted.push((t, transition_style(v, crate::timebase::project_fps(&l.p))?));
+        }
         switches.push((t, a));
         picks.push((t, pk, a_or_group));
     }
@@ -741,14 +792,31 @@ fn tool_set_edit(args: &Value) -> Result<Value, String> {
     } else {
         p.from_switches(&switches, &removes);
     }
+    let mut skipped = Vec::new();
     if music {
-        p.snap_to_frames(crate::timebase::project_fps(&p));
+        let fps = crate::timebase::project_fps(&p);
+        p.snap_to_frames(fps);
+        // transitions already on cuts that survive at the same (snapped) time are kept
+        p.keep_transitions_from(&l.p.transitions);
+        if let Some(d) = default_tr {
+            p.set_default_transition(Some(d));
+        }
+        for (t, style) in wanted {
+            // the cut sits where snapping put the switch
+            if !p.set_transition(fps.snap(t), Some(style)) {
+                skipped.push(ts(t));
+            }
+        }
     }
     if p.segs.is_empty() {
         return Err("That would leave nothing in the edit.".into());
     }
     let note = args.get("note").and_then(Value::as_str).unwrap_or("Claude cut the video");
-    Ok(text_result(publish(&l, &p, note)?))
+    let mut msg = publish(&l, &p, note)?;
+    if !skipped.is_empty() {
+        msg.push_str(&format!(" No cut at {} (same take either side, or the start), so no transition there.", skipped.join(", ")));
+    }
+    Ok(text_result(msg))
 }
 
 fn tool_auto_cut(args: &Value) -> Result<Value, String> {
@@ -1126,6 +1194,29 @@ mod tests {
         let s = store::load_suggestion(&dir).segs;
         let cuts: Vec<(u64, u64, usize)> = s.iter().map(|g| (g.start_ms, g.end_ms, g.angle)).collect();
         assert_eq!(cuts, vec![(0, 4_520, 0), (4_520, 8_520, 1), (8_520, 20_000, 0)], "bar 3 = 4.5 s, on the nearest 25 fps frame");
+        assert_eq!(store::load_suggestion(&dir).transitions, Some(vec![]), "no transitions asked for");
+
+        // transitions ride on switches; the app applies the suggestion as one step
+        let r = call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A"},{"bar":3,"angle":"B","transition":{"kind":"fade","frames":8}},{"bar":5,"angle":"A","transition":{"kind":"wipeleft","ms":480}}], "default_transition":{"kind":"fadeblack","frames":4}}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let sug = store::load_suggestion(&dir);
+        let tr: Vec<(u64, &str, u64)> = sug.transitions.as_ref().unwrap().iter().map(|x| (x.at_ms, x.kind.name(), x.dur_ms)).collect();
+        assert_eq!(tr, vec![(4_520, "fade", 320), (8_520, "wipeleft", 480)]);
+        let mut applied = store::load_project(&dir).unwrap();
+        store::apply_suggestion(&mut applied, sug);
+        assert_eq!(applied.default_transition.map(|d| (d.kind.name(), d.dur_ms)), Some(("fadeblack", 160)), "the default travels too");
+        store::save_project(&dir, &applied).unwrap();
+        let t = text(call_tool("get_edit", &q));
+        assert!(t.contains("default  fadeblack  4 frames") && t.contains("0:04.5  fade  8 frames") && t.contains("0:08.5  wipeleft  12 frames"), "{t}");
+        // a transition on a switch that is not a cut is reported, and bad kinds are refused
+        let r = call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A","transition":{"kind":"fade"}},{"bar":3,"angle":"B"},{"bar":5,"angle":"A"}]}));
+        assert!(text(r).contains("no transition there"));
+        assert_eq!(call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A"},{"bar":3,"angle":"B","transition":{"kind":"whip"}}]}))["isError"], true);
+        // a plain call keeps the transitions whose cut survives
+        let r = call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A"},{"bar":3,"angle":"B"},{"bar":7,"angle":"A"}]}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let kept: Vec<u64> = store::load_suggestion(&dir).transitions.unwrap().iter().map(|x| x.at_ms).collect();
+        assert_eq!(kept, vec![4_520], "bar 5's cut is gone, so is its wipe");
         assert_eq!(call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A"}], "remove":[{"from_s":1,"to_s":2}]}))["isError"], true);
         assert_eq!(call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"C"}]}))["isError"], true, "unplaced take");
         assert_eq!(call_tool("set_edit", &json!({"project": dir, "switches":[{"bar":11,"angle":"A"}]}))["isError"], true);

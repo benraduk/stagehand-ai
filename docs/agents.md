@@ -32,7 +32,7 @@ up live.
 | `get_frames` | A grid of stills, one column per camera, to see what each one shows |
 | `set_angle_note` | Remember what a camera shows ("wide", "drummer close-up") |
 | `set_groups` | Camera groups, usually one per band member |
-| `get_edit`, `set_edit` | Read the cut; write it as switches (on `bar` numbers in music projects) |
+| `get_edit`, `set_edit` | Read the cut; write it as switches (on `bar` numbers in music projects). A switch's optional `transition` (`fade`, `fadeblack`, `fadewhite`, `wipeleft`, `wiperight`, `cut`; `frames` or `ms`) is the transition into it, and `default_transition` covers every other cut |
 | `auto_cut` | A first pass on the bar lines, paced by song section |
 | `get_transcript`, `remove_silences` | Talk projects only: what is said, and tightening pauses |
 
