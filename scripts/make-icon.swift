@@ -21,15 +21,15 @@ let shape = CGPath(roundedRect: tile, cornerWidth: radius, cornerHeight: radius,
 ctx.saveGState()
 ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 26, color: color(0, 0, 0, 0.35))
 ctx.addPath(shape)
-ctx.setFillColor(color(50, 48, 45))
+ctx.setFillColor(color(13, 33, 56))
 ctx.fillPath()
 ctx.restoreGState()
 
-// warm gray gradient
+// Braiv navy gradient
 ctx.saveGState()
 ctx.addPath(shape)
 ctx.clip()
-let grad = CGGradient(colorsSpace: cs, colors: [color(74, 71, 66), color(46, 44, 41), color(30, 29, 27)] as CFArray, locations: [0, 0.55, 1])!
+let grad = CGGradient(colorsSpace: cs, colors: [color(27, 51, 80), color(13, 33, 56), color(5, 18, 33)] as CFArray, locations: [0, 0.55, 1])!
 ctx.drawLinearGradient(grad, start: CGPoint(x: 300, y: 924), end: CGPoint(x: 720, y: 100), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 let sheen = CGGradient(colorsSpace: cs, colors: [color(255, 255, 255, 0.16), color(255, 255, 255, 0)] as CFArray, locations: [0, 1])!
 ctx.drawLinearGradient(sheen, start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 560), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
@@ -42,7 +42,7 @@ ctx.setLineWidth(3)
 ctx.strokePath()
 ctx.restoreGState()
 
-// the mark: a video frame cut in two by a diagonal slash; the right half is pushed up in orange
+// the mark: a video frame cut in two by a diagonal slash; the right half is pushed up in Ocean Blue
 let frame = CGRect(x: 232, y: 352, width: 560, height: 320)
 let fr: CGFloat = 54
 let framePath = CGPath(roundedRect: frame, cornerWidth: fr, cornerHeight: fr, transform: nil)
@@ -65,20 +65,20 @@ ctx.saveGState()
 ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 22, color: color(0, 0, 0, 0.4))
 ctx.addPath(framePath); ctx.clip()
 ctx.addPath(halfPlane(left: true)); ctx.clip()
-ctx.setFillColor(color(244, 241, 234))
+ctx.setFillColor(color(237, 242, 247))
 ctx.fill(frame)
 ctx.restoreGState()
-// right half: orange, nudged up and right
+// right half: Ocean Blue, nudged up and right
 ctx.saveGState()
 ctx.translateBy(x: 14, y: 20)
-ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 22, color: color(120, 40, 0, 0.5))
+ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 22, color: color(0, 40, 120, 0.5))
 ctx.addPath(framePath); ctx.clip()
 ctx.addPath(halfPlane(left: false)); ctx.clip()
-let og = CGGradient(colorsSpace: cs, colors: [color(255, 150, 80), color(242, 113, 28)] as CFArray, locations: [0, 1])!
+let og = CGGradient(colorsSpace: cs, colors: [color(74, 165, 246), color(6, 145, 246)] as CFArray, locations: [0, 1])!
 ctx.drawLinearGradient(og, start: CGPoint(x: 560, y: 700), end: CGPoint(x: 800, y: 340), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 ctx.restoreGState()
 
-// play triangle on the orange half
+// play triangle on the blue half
 ctx.saveGState()
 ctx.setFillColor(color(255, 255, 255, 0.95))
 let tri = CGMutablePath()

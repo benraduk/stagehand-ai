@@ -15,7 +15,7 @@ impl App {
         // scrim
         egui::Area::new(Id::new("scrim")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, alpha(hex(0x04070c), 0.68));
+            ui.painter().rect_filled(r, 0.0, alpha(SCRIM, 0.68));
             let _ = resp;
         });
         let mut next: Option<Modal> = None;
@@ -43,7 +43,7 @@ impl App {
                     label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, "Lining up your cameras", bold(17.0), TEXT);
                     y += 30.0;
                     for l in wrap_lines(ui, "Listening to every camera and matching them by sound, on this Mac. This takes a few seconds per hour of footage. The transcript and previews finish in the background.", font(13.0), iw, 3) {
-                        label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, &l, font(13.0), hex(0xc4c1b6));
+                        label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, &l, font(13.0), BODY);
                         y += 20.0;
                     }
                     y += 14.0;
@@ -67,7 +67,7 @@ impl App {
                     label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, "Let Claude edit your video", bold(17.0), TEXT);
                     y += 30.0;
                     for l in wrap_lines(ui, "Stagehand ships a local MCP server. Claude starts it on your Mac when it needs it, so there is nothing to deploy or sign in to. Claude reads the transcript, looks at stills of each camera and writes an edit back here, which you can undo and keep changing by hand.", font(13.0), iw, 5) {
-                        label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, &l, font(13.0), hex(0xc4c1b6));
+                        label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, &l, font(13.0), BODY);
                         y += 20.0;
                     }
                     if !*mcp_exists {
@@ -117,11 +117,11 @@ impl App {
                 Modal::ConfirmRemoveAngle { idx, name } => {
                     label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, &format!("Remove camera “{name}”?"), bold(17.0), TEXT);
                     y += 34.0;
-                    label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, "Its shots switch to a neighbouring camera. The file is not touched.", font(13.0), hex(0xc4c1b6));
+                    label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, "Its shots switch to a neighbouring camera. The file is not touched.", font(13.0), BODY);
                     let by = rect.bottom() - 24.0 - 34.0;
                     let del = Rect::from_min_size(pos2(rect.right() - 24.0 - 80.0, by), vec2(80.0, 34.0));
                     let resp = ui.interact(del, Id::new("rm_ok"), Sense::click());
-                    fill(ui, del, 7, if resp.hovered() { hex(0xf07a72) } else { DANGER });
+                    fill(ui, del, 7, if resp.hovered() { DANGER_HOVER } else { DANGER });
                     label(ui, del.center(), Align2::CENTER_CENTER, "Remove", bold(13.0), Color32::WHITE);
                     if resp.clicked() {
                         action = Some(ModalAction::RemoveAngle(*idx));
@@ -134,11 +134,11 @@ impl App {
                 Modal::ConfirmDelete { dir, title } => {
                     label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, &format!("Delete “{title}”?"), bold(17.0), TEXT);
                     y += 34.0;
-                    label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, "Your camera files are not touched.", font(13.0), hex(0xc4c1b6));
+                    label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, "Your camera files are not touched.", font(13.0), BODY);
                     let by = rect.bottom() - 24.0 - 34.0;
                     let del = Rect::from_min_size(pos2(rect.right() - 24.0 - 80.0, by), vec2(80.0, 34.0));
                     let resp = ui.interact(del, Id::new("del_ok"), Sense::click());
-                    fill(ui, del, 7, if resp.hovered() { hex(0xff7a88) } else { DANGER });
+                    fill(ui, del, 7, if resp.hovered() { DANGER_HOVER } else { DANGER });
                     label(ui, del.center(), Align2::CENTER_CENTER, "Delete", bold(13.0), Color32::WHITE);
                     if resp.clicked() {
                         action = Some(ModalAction::Delete(dir.clone()));
@@ -218,7 +218,7 @@ fn ghost_button(ui: &mut egui::Ui, id: &str, rect: Rect, text: &str) -> bool {
     } else {
         crate::home::dashed_rounded(ui, rect, 7.0, egui::Stroke::new(1.0, LINE2));
     }
-    label(ui, rect.center(), Align2::CENTER_CENTER, text, font(13.0), hex(0xdcd9cf));
+    label(ui, rect.center(), Align2::CENTER_CENTER, text, font(13.0), SOFT);
     resp.clicked()
 }
 
@@ -230,7 +230,7 @@ fn code_row(ui: &mut egui::Ui, x: f32, y: f32, w: f32, text: &str, id: &str, act
     fill(ui, r, 8, BG);
     border(ui, r, 8, LINE2);
     for (i, l) in lines.iter().enumerate() {
-        label(ui, pos2(r.left() + 11.0, r.top() + 10.0 + i as f32 * 17.0 + 8.0), Align2::LEFT_CENTER, l, mono(12.0), hex(0xddd9cd));
+        label(ui, pos2(r.left() + 11.0, r.top() + 10.0 + i as f32 * 17.0 + 8.0), Align2::LEFT_CENTER, l, mono(12.0), CODE_TEXT);
     }
     let b = Rect::from_min_size(pos2(r.right() + 8.0, y), vec2(62.0, h));
     let resp = ui.interact(b, Id::new(id), Sense::click());

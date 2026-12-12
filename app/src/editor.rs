@@ -173,7 +173,7 @@ impl App {
             ui.painter().circle_filled(dot, 7.0, alpha(OK, 0.18));
             ui.painter().circle_filled(dot, 4.0, OK);
         } else {
-            ui.painter().circle_filled(dot, 4.0, hex(0x6b6860));
+            ui.painter().circle_filled(dot, 4.0, DOT);
         }
         label(ui, pos2(cr.left() + 11.0 + 8.0 + 7.0, cr.center().y), Align2::LEFT_CENTER, lab, font(13.0), SOFT);
         if resp.on_hover_text("Let Claude edit with you (MCP)").clicked() {
@@ -239,7 +239,7 @@ impl App {
                 // letter badge on the still
                 let badge = Rect::from_min_size(th.min + vec2(5.0, 5.0), vec2(20.0, 18.0));
                 fill(ui, badge, 5, angle_color(i));
-                label(ui, badge.center(), Align2::CENTER_CENTER, &letter(i), bold(11.5), hex(0x1b1a19));
+                label(ui, badge.center(), Align2::CENTER_CENTER, &letter(i), bold(11.5), ON_BADGE);
 
                 let tx = th.right() + 12.0;
                 let tw = card.right() - tx - 36.0;
@@ -275,20 +275,20 @@ impl App {
                     match status {
                         S::Confident => (format!("{} · synced to song", stagehand_core::master_project::clock(off)), OK),
                         S::Manual => (format!("{} · set by hand", stagehand_core::master_project::clock(off)), MUTED),
-                        S::Ambiguous => ("Pick its place in Sync".to_string(), hex(0xe6a24d)),
-                        S::Failed => ("Not synced · place it in Sync".to_string(), hex(0xe6a24d)),
+                        S::Ambiguous => ("Pick its place in Sync".to_string(), WARN),
+                        S::Failed => ("Not synced · place it in Sync".to_string(), WARN),
                         S::Unsynced => ("Not synced yet".to_string(), MUTED),
                     }
                 } else if i == 0 && off == 0 && score == 0.0 {
                     ("Reference".to_string(), MUTED)
                 } else if !has_audio {
-                    ("No audio · not synced".to_string(), hex(0xe6a24d))
+                    ("No audio · not synced".to_string(), WARN)
                 } else if manual {
                     (format!("{:+.2}s · set by hand", off as f64 / 1000.0), MUTED)
                 } else if score >= stagehand_core::sync::GOOD_SCORE {
                     (format!("{:+.2}s · synced", off as f64 / 1000.0), OK)
                 } else if score > 0.0 {
-                    (format!("{:+.2}s · check sync", off as f64 / 1000.0), hex(0xe6a24d))
+                    (format!("{:+.2}s · check sync", off as f64 / 1000.0), WARN)
                 } else {
                     ("Reference".to_string(), MUTED)
                 };
@@ -304,8 +304,8 @@ impl App {
                 let abtn = Rect::from_min_size(ar.min, vec2(if music { 0.0 } else { 80.0 }, 16.0));
                 if !music {
                     let aresp = ui.interact(abtn.expand(3.0), Id::new(("cam_audio", i)), Sense::click());
-                    self.icons.paint(ui, "speaker", Rect::from_min_size(abtn.min + vec2(0.0, 1.0), vec2(14.0, 14.0)), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { hex(0x6f6c64) });
-                    label(ui, pos2(abtn.left() + 18.0, abtn.center().y), Align2::LEFT_CENTER, if is_audio { "Sound" } else { "Use sound" }, font(11.0), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { hex(0x6f6c64) });
+                    self.icons.paint(ui, "speaker", Rect::from_min_size(abtn.min + vec2(0.0, 1.0), vec2(14.0, 14.0)), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { HINT });
+                    label(ui, pos2(abtn.left() + 18.0, abtn.center().y), Align2::LEFT_CENTER, if is_audio { "Sound" } else { "Use sound" }, font(11.0), if is_audio { ACCENT2 } else if aresp.hovered() { LABEL } else { HINT });
                     if aresp.clicked() && has_audio {
                         audio = Some(i);
                     }
@@ -318,7 +318,7 @@ impl App {
                 if resp.hovered() && n > 1 {
                     let x = Rect::from_min_size(pos2(card.right() - 28.0, card.bottom() - 28.0), vec2(22.0, 22.0));
                     let xr = ui.interact(x, Id::new(("cam_x", i)), Sense::click());
-                    self.icons.paint(ui, "trash", Rect::from_center_size(x.center(), vec2(14.0, 14.0)), if xr.hovered() { hex(0xff8a80) } else { MUTED });
+                    self.icons.paint(ui, "trash", Rect::from_center_size(x.center(), vec2(14.0, 14.0)), if xr.hovered() { DANGER_HOVER } else { MUTED });
                     if xr.clicked() {
                         remove = Some(i);
                     }
@@ -332,7 +332,7 @@ impl App {
             y += 6.0;
             let hint = "Click a camera (or press its number) to cut to it at the playhead. Drag across a camera's lane in the timeline to use it for that stretch.";
             for l in wrap_lines(ui, hint, font(11.5), list.width() - 36.0, 6) {
-                label(ui, pos2(list.left() + 18.0, y + 8.0), Align2::LEFT_CENTER, &l, font(11.5), hex(0x7c796f));
+                label(ui, pos2(list.left() + 18.0, y + 8.0), Align2::LEFT_CENTER, &l, font(11.5), HINT);
                 y += 16.0;
             }
             ui.allocate_rect(Rect::from_min_max(pos2(list.left(), top0), pos2(list.right(), y + 20.0)), Sense::hover());
@@ -382,7 +382,7 @@ impl App {
             let ed = self.ed.as_mut().unwrap();
             self.player.tick(ctx, ed, px);
         }
-        fill(ui, view, 10, hex(0x0e0d0c));
+        fill(ui, view, 10, STAGE);
         if let Some(tex) = &self.player.tex {
             ui.painter().image(tex.id(), view, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         } else {
@@ -422,7 +422,7 @@ impl App {
                 }
                 let b = Rect::from_min_size(cell.min + vec2(6.0, 6.0), vec2(20.0, 18.0));
                 fill(ui, b, 5, angle_color(i));
-                label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(11.5), hex(0x1b1a19));
+                label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(11.5), ON_BADGE);
                 let nm = ellipsize(ui, &name, bold(11.5), cell.width() - 40.0);
                 label(ui, pos2(b.right() + 6.0, b.center().y), Align2::LEFT_CENTER, &nm, bold(11.5), Color32::WHITE);
                 if resp.clicked() && covers {
@@ -443,7 +443,7 @@ impl App {
                 fill(ui, tag, 8, alpha(Color32::BLACK, 0.62));
                 let b = Rect::from_min_size(tag.min + vec2(5.0, 4.0), vec2(20.0, 18.0));
                 fill(ui, b, 5, angle_color(a));
-                label(ui, b.center(), Align2::CENTER_CENTER, &letter(a), bold(11.5), hex(0x1b1a19));
+                label(ui, b.center(), Align2::CENTER_CENTER, &letter(a), bold(11.5), ON_BADGE);
                 label(ui, pos2(b.right() + 8.0, tag.center().y), Align2::LEFT_CENTER, name, bold(12.0), Color32::WHITE);
             }
         }

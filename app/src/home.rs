@@ -59,7 +59,7 @@ fn file_name(p: &str) -> String {
 impl App {
     pub fn home_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, full: Rect) {
         // soft glow at the top
-        let glow = hex(0x2a2018);
+        let glow = GLOW;
         let mut mesh = epaint::Mesh::default();
         let h = full.height() * 0.55;
         let r = Rect::from_min_size(full.min, vec2(full.width(), h));
@@ -249,11 +249,11 @@ impl App {
                     label(ui, pos2(rect.left() + 16.0, rect.top() + 46.0), Align2::LEFT_CENTER, &sub, font(12.0), MUTED);
                     let mut yy = rect.top() + 64.0;
                     if !p.transcribed {
-                        label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, "No transcript", font(12.0), hex(0xe6a24d));
+                        label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, "No transcript", font(12.0), WARN);
                         yy += 18.0;
                     }
                     if p.missing > 0 {
-                        label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, "A camera file moved", font(12.0), hex(0xe6a24d));
+                        label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, "A camera file moved", font(12.0), WARN);
                     }
                     let over = ui.rect_contains_pointer(rect);
                     let x = Rect::from_min_size(pos2(rect.right() - 32.0, rect.top() + 8.0), vec2(24.0, 24.0));
@@ -262,7 +262,7 @@ impl App {
                         fill(ui, x, 6, RAISE);
                     }
                     if over {
-                        self.icons.paint(ui, "x", Rect::from_center_size(x.center(), vec2(16.0, 16.0)), if xr.hovered() { hex(0xff8a80) } else { MUTED });
+                        self.icons.paint(ui, "x", Rect::from_center_size(x.center(), vec2(16.0, 16.0)), if xr.hovered() { DANGER_HOVER } else { MUTED });
                     }
                     if xr.clicked() {
                         delete = Some((p.dir.clone(), p.title.clone()));

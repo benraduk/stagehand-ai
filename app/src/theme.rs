@@ -1,4 +1,4 @@
-//! Stagehand's palette (warm Claude-desktop grays with an orange accent), fonts, and the small drawing
+//! Stagehand's palette (Braiv editor-dark: deep navy surfaces with an Ocean Blue accent), fonts, and the small drawing
 //! helpers every screen shares.
 
 use std::sync::Arc;
@@ -15,23 +15,34 @@ pub fn alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0) as u8)
 }
 
-pub const BG: Color32 = hex(0x1b1a19);
-pub const PANEL: Color32 = hex(0x252422);
-pub const PANEL2: Color32 = hex(0x2e2d2a);
-pub const RAISE: Color32 = hex(0x383733);
-pub const LINE: Color32 = hex(0x373632);
-pub const LINE2: Color32 = hex(0x4a4843);
-pub const TEXT: Color32 = hex(0xf2f0ea);
-pub const MUTED: Color32 = hex(0x9c9990);
-pub const ACCENT: Color32 = hex(0xf2711c);
-pub const ACCENT2: Color32 = hex(0xff9650);
-pub const DANGER: Color32 = hex(0xe5534b);
-pub const OK: Color32 = hex(0x6fcf97);
-pub const SOFT: Color32 = hex(0xe4e1d8); // pill text
-pub const ICON: Color32 = hex(0xb5b2a8); // icon-button text
-pub const LABEL: Color32 = hex(0xcdcabf);
-/// One colour per camera, chosen to sit well on the gray and stay clear of the orange accent.
-pub const ANGLE: [Color32; 8] = [hex(0x5aa0e0), hex(0x4cc3a6), hex(0xa98bea), hex(0xe5c04f), hex(0xe5718f), hex(0x84c86a), hex(0x59c5d9), hex(0xc9936a)];
+pub const BG: Color32 = hex(0x020b18);
+pub const PANEL: Color32 = hex(0x0a1a2e);
+pub const PANEL2: Color32 = hex(0x0d2138);
+pub const RAISE: Color32 = hex(0x143152);
+pub const LINE: Color32 = hex(0x162b44);
+pub const LINE2: Color32 = hex(0x22405f);
+pub const TEXT: Color32 = hex(0xf3f7fb);
+pub const MUTED: Color32 = hex(0x92a8bc);
+pub const ACCENT: Color32 = hex(0x0691f6);
+pub const ACCENT2: Color32 = hex(0x4aa5f6);
+pub const DANGER: Color32 = hex(0xff6b7a);
+pub const OK: Color32 = hex(0x0bc484);
+pub const SOFT: Color32 = hex(0xe3edf6); // pill text
+pub const ICON: Color32 = hex(0xb0c3d5); // icon-button text
+pub const LABEL: Color32 = hex(0xdce8f3);
+pub const WARN: Color32 = hex(0xf6c453); // needs attention (sync to check, missing transcript)
+pub const BODY: Color32 = hex(0xb9cadb); // modal body copy
+pub const HINT: Color32 = hex(0x6f879c); // helper copy under lists
+pub const ON_BADGE: Color32 = hex(0x020b18); // letters on camera badges and shot blocks
+pub const STAGE: Color32 = hex(0x010812); // behind the video preview
+pub const SHADE: Color32 = hex(0x051221); // dims and footers drawn over media
+pub const SCRIM: Color32 = hex(0x04070c); // behind modals
+pub const GLOW: Color32 = hex(0x0b2c52); // home screen top glow
+pub const DOT: Color32 = hex(0x6f879c); // idle status dot
+pub const DANGER_HOVER: Color32 = hex(0xff8a95);
+pub const CODE_TEXT: Color32 = hex(0xdce8f3);
+/// One colour per camera, from the Braiv brand palette, chosen to stay readable on the navy.
+pub const ANGLE: [Color32; 8] = [hex(0x4aa5f6), hex(0x0bc484), hex(0x8f94ff), hex(0xf6c453), hex(0xff675d), hex(0xb648ff), hex(0x42e8d5), hex(0xffab57)];
 pub fn angle_color(i: usize) -> Color32 {
     ANGLE[i % ANGLE.len()]
 }

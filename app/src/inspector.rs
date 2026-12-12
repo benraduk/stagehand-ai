@@ -73,7 +73,7 @@ impl App {
                     border(ui, r, 8, if on { angle_color(k) } else { LINE });
                     let b = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(18.0, 16.0));
                     fill(ui, b, 4, angle_color(k));
-                    label(ui, b.center(), Align2::CENTER_CENTER, &letter(k), bold(10.5), hex(0x1b1a19));
+                    label(ui, b.center(), Align2::CENTER_CENTER, &letter(k), bold(10.5), ON_BADGE);
                     let nm = ellipsize(ui, &self.ed.as_ref().unwrap().project.angles[k].name, font(11.5), r.width() - 34.0);
                     label(ui, pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, &nm, font(11.5), if on { TEXT } else { LABEL });
                     if resp.clicked() {
@@ -253,11 +253,11 @@ impl App {
             border(ui, card, 12, LINE);
             let b = Rect::from_min_size(card.min + vec2(12.0, 12.0), vec2(22.0, 20.0));
             fill(ui, b, 6, angle_color(i));
-            label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), hex(0x1b1a19));
+            label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), ON_BADGE);
             let nm = ellipsize(ui, &name, bold(13.0), w - 150.0);
             label(ui, pos2(b.right() + 10.0, b.center().y), Align2::LEFT_CENTER, &nm, bold(13.0), TEXT);
             let (st, col) = if !has_audio {
-                ("no audio".to_string(), hex(0xe6a24d))
+                ("no audio".to_string(), WARN)
             } else if manual {
                 ("by hand".to_string(), MUTED)
             } else if first && score == 0.0 {
@@ -265,7 +265,7 @@ impl App {
             } else if score >= GOOD_SCORE {
                 (format!("strong match ({score:.0})"), OK)
             } else {
-                (format!("weak match ({score:.1})"), hex(0xe6a24d))
+                (format!("weak match ({score:.1})"), WARN)
             };
             label(ui, pos2(card.right() - 12.0, b.center().y), Align2::RIGHT_CENTER, &st, font(11.5), col);
             label(ui, pos2(card.left() + 14.0, card.top() + 54.0), Align2::LEFT_CENTER, &format!("Starts {:+.3}s on the timeline", off as f64 / 1000.0), mono(12.0), LABEL);
@@ -345,17 +345,17 @@ impl App {
             let h = 112.0 + if ambiguous { 34.0 } else { 0.0 };
             let card = Rect::from_min_size(pos2(x, y), vec2(w, h));
             fill(ui, card, 12, PANEL2);
-            border(ui, card, 12, if a.sync_status.usable() { LINE } else { hex(0xe6a24d) });
+            border(ui, card, 12, if a.sync_status.usable() { LINE } else { WARN });
             let b = Rect::from_min_size(card.min + vec2(12.0, 12.0), vec2(22.0, 20.0));
             fill(ui, b, 6, angle_color(i));
-            label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), hex(0x1b1a19));
+            label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), ON_BADGE);
             let nm = ellipsize(ui, &a.name, bold(13.0), w - 150.0);
             label(ui, pos2(b.right() + 10.0, b.center().y), Align2::LEFT_CENTER, &nm, bold(13.0), TEXT);
             let (st, col) = match a.sync_status {
                 SyncStatus::Confident => ("synced", OK),
                 SyncStatus::Manual => ("placed by hand", MUTED),
-                SyncStatus::Ambiguous => ("pick a place", hex(0xe6a24d)),
-                SyncStatus::Failed => (if a.has_audio { "no match" } else { "no audio" }, hex(0xe6a24d)),
+                SyncStatus::Ambiguous => ("pick a place", WARN),
+                SyncStatus::Failed => (if a.has_audio { "no match" } else { "no audio" }, WARN),
                 SyncStatus::Unsynced => ("not synced yet", MUTED),
             };
             label(ui, pos2(card.right() - 12.0, b.center().y), Align2::RIGHT_CENTER, st, font(11.5), col);

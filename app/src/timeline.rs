@@ -157,7 +157,7 @@ impl App {
             if r.width() > 22.0 {
                 let txt = if r.width() > 90.0 { format!("{}  {}", letter(s.angle), names[s.angle]) } else { letter(s.angle) };
                 let shown = ellipsize(ui, &txt, bold(11.5), r.width() - 12.0);
-                clip.text(pos2(r.left() + 7.0, r.center().y), Align2::LEFT_CENTER, shown, bold(11.5), hex(0x1b1a19));
+                clip.text(pos2(r.left() + 7.0, r.center().y), Align2::LEFT_CENTER, shown, bold(11.5), ON_BADGE);
             }
             // thin gap between neighbours so cuts are visible
             clip.vline(r.left(), r.y_range(), Stroke::new(1.0, alpha(BG, 0.9)));
@@ -202,7 +202,7 @@ impl App {
             let mut active: Vec<(f64, f64)> = segs.iter().filter(|s| s.angle == k).map(|s| (s.start_ms as f64, s.end_ms as f64)).collect();
             active.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mut at = fs as f64;
-            let dim = alpha(hex(0x141312), 0.74);
+            let dim = alpha(SHADE, 0.74);
             let mut dim_to = |from: f64, to: f64| {
                 if to > from {
                     let (a, b) = (x_of(from).max(foot.left()), x_of(to).min(foot.right()));
@@ -248,9 +248,9 @@ impl App {
             // music projects: a take that is not placed yet is shown faded, with why
             let status = self.ed.as_ref().unwrap().project.angles[k].sync_status;
             if self.ed.as_ref().unwrap().project.has_master() && !status.usable() {
-                tile_clip.rect_filled(foot, 0.0, alpha(hex(0x141312), 0.6));
+                tile_clip.rect_filled(foot, 0.0, alpha(SHADE, 0.6));
                 let why = if status == stagehand_core::project::SyncStatus::Ambiguous { "fits more than one place: pick in Sync" } else { "not synced to the song: place it in Sync" };
-                tile_clip.text(foot.center(), Align2::CENTER_CENTER, why, font(11.5), hex(0xe6a24d));
+                tile_clip.text(foot.center(), Align2::CENTER_CENTER, why, font(11.5), WARN);
             }
             // a paint in progress
             if let Some(Drag::Paint { angle, from, to }) = &drag {
@@ -273,7 +273,7 @@ impl App {
         for (k, lane) in lane_rects.iter().enumerate() {
             let b = Rect::from_min_size(pos2(gx, lane.center().y - 9.0), vec2(20.0, 18.0));
             fill(ui, b, 5, angle_color(k));
-            label(ui, b.center(), Align2::CENTER_CENTER, &letter(k), bold(11.5), hex(0x1b1a19));
+            label(ui, b.center(), Align2::CENTER_CENTER, &letter(k), bold(11.5), ON_BADGE);
             let nm = ellipsize(ui, &names[k], font(12.0), GUTTER - 70.0);
             label(ui, pos2(gx + 28.0, lane.center().y), Align2::LEFT_CENTER, &nm, font(12.0), LABEL);
             if k < 9 {
@@ -571,7 +571,7 @@ fn clip_text(ui: &Ui, _rect: Rect, pos: Pos2, text: &str, f: egui::FontId, color
 /// Diagonal stripes for a removed stretch.
 fn hatch(p: &egui::Painter, r: Rect, color: Color32) {
     let p = p.with_clip_rect(r);
-    p.rect_filled(r, 0.0, alpha(hex(0x141312), 0.9));
+    p.rect_filled(r, 0.0, alpha(SHADE, 0.9));
     let h = r.height();
     let mut x = r.left() - h;
     while x < r.right() {
