@@ -6,6 +6,7 @@
 //! stagehand-cli info     [PROJECT] [--json]
 //! stagehand-cli set-sync [PROJECT] --take B (--offset MS | --candidate N) [--json]
 //! stagehand-cli sections [PROJECT] [--again] [--json]
+//! stagehand-cli ai-cut   [PROJECT] [--brief TEXT]
 //! ```
 //! PROJECT is a project folder, id or title; left out, the most recent project is used.
 
@@ -24,13 +25,17 @@ Usage:
   stagehand-cli info     [PROJECT] [--json]
   stagehand-cli set-sync [PROJECT] --take TAKE (--offset MS | --candidate N) [--json]
   stagehand-cli sections [PROJECT] [--again] [--json]
+  stagehand-cli ai-cut   [PROJECT] [--brief TEXT]
 
 PROJECT is a project folder, id or title (default: the most recent project).
 TAKE in set-sync is a letter (A, B, ...), a 1-based number, or the take's name.
 Candidates are numbered from 1, best first, as `info` lists them.
 `sections` asks Gemini (your GEMINI_API_KEY, from the environment, a .env file or the
 Keychain) to name the song's sections, snapped to bars; only the song's audio is sent.
-Stored sections are shown without asking again unless --again is given.";
+Stored sections are shown without asking again unless --again is given.
+`ai-cut` asks Gemini to plan the whole cut from the bars, sections, takes, groups and notes
+(as text: no audio or footage is sent); --brief steers it (\"favour the singer\"). The cut
+appears in the open app as an edit you can undo.";
 
 struct Args {
     pos: Vec<String>,
@@ -99,6 +104,7 @@ fn run(raw: &[String]) -> Result<String, String> {
         "info" => info(rest),
         "set-sync" => set_sync(rest),
         "sections" => sections(rest),
+        "ai-cut" => ai_cut(rest),
         other => Err(format!("unknown command \"{other}\"\n\n{USAGE}")),
     }
 }
@@ -160,6 +166,16 @@ fn sections(rest: &[String]) -> Result<String, String> {
     }
     let genre = if s.genre.is_empty() { String::new() } else { format!("{} · ", s.genre) };
     Ok(format!("{genre}{} sections (by {})\n{}", s.sections.len(), s.source, stagehand_core::sections::table(&s)))
+}
+
+fn ai_cut(rest: &[String]) -> Result<String, String> {
+    let a = Args::parse(rest, &["brief"])?;
+    a.only(&["brief"])?;
+    let dir = project_dir(&a)?;
+    let p = store::load_project(&dir)?;
+    let (after, note) = stagehand_core::aicut::run(&dir, &p, a.get("brief").unwrap_or(""))?;
+    stagehand_core::aicut::publish(&dir, &p, &after, &note)?;
+    Ok(format!("{note}\n{} shots. Open the project in Stagehand to see it (⌘Z undoes it).", after.segs.len()))
 }
 
 fn set_sync(rest: &[String]) -> Result<String, String> {

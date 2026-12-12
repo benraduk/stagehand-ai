@@ -25,6 +25,8 @@ pub enum Msg {
     ModelDone(Result<(), String>),
     /// Gemini answered (or failed) for the project in this folder.
     Sections(std::path::PathBuf, Result<stagehand_core::sections::Sections, String>),
+    /// Gemini planned a cut (the new project and a note), or failed.
+    AiCut(std::path::PathBuf, Result<(stagehand_core::project::Project, String), String>),
 }
 
 pub enum Modal {
@@ -890,6 +892,7 @@ impl eframe::App for App {
                     }
                 }
                 Msg::Sections(dir, r) => self.on_sections(dir, r),
+                Msg::AiCut(dir, r) => self.on_ai_cut(dir, r),
                 Msg::ModelProgress(p) => self.home.model_dl = Some(p),
                 Msg::ModelDone(r) => {
                     self.home.model_dl = None;

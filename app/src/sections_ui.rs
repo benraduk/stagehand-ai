@@ -144,6 +144,87 @@ impl App {
         y + 32.0
     }
 
+    /// Ask Gemini to plan the whole cut, in the background.
+    pub fn run_ai_cut(&mut self, ctx: &egui::Context) {
+        let Some(ed) = &mut self.ed else { return };
+        if ed.ai_cutting {
+            return;
+        }
+        if ed.beats.is_none() {
+            return self.toast("The song's beats are not analysed yet: Sync again first");
+        }
+        if let Err(e) = llm::config() {
+            return self.open_ai_settings(false, Some(e));
+        }
+        ed.ai_cutting = true;
+        let (dir, project, brief) = (ed.dir.clone(), ed.project.clone(), ed.ai_brief.clone());
+        let (tx, c2) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = stagehand_core::aicut::run(&dir, &project, &brief);
+            let _ = tx.send(Msg::AiCut(dir, r));
+            c2.request_repaint();
+        });
+    }
+
+    pub fn on_ai_cut(&mut self, dir: PathBuf, r: Result<(stagehand_core::project::Project, String), String>) {
+        let Some(ed) = &mut self.ed else { return };
+        if ed.dir != dir {
+            return;
+        }
+        ed.ai_cutting = false;
+        match r {
+            Ok((p, note)) => {
+                ed.commit(|cur| {
+                    cur.groups = p.groups;
+                    cur.top = p.top;
+                    cur.segs = p.segs;
+                });
+                ed.sel = Some(0);
+                let n = ed.shots().len();
+                self.toast(format!("{note} · {n} shots (⌘Z to undo)"));
+            }
+            Err(e) if e.contains("API key") || e.contains("key was") => self.open_ai_settings(false, Some(e)),
+            Err(e) => self.toast(format!("AI cut failed: {e}")),
+        }
+    }
+
+    /// The inspector's AI cut block: a brief and a button.
+    pub fn ai_cut_block(&mut self, ctx: &egui::Context, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        let (busy, has_secs) = {
+            let ed = self.ed.as_ref().unwrap();
+            (ed.ai_cutting, ed.sections.as_ref().is_some_and(|s| !s.sections.is_empty()))
+        };
+        section_title(ui, pos2(x, y), "AI cut");
+        y += 22.0;
+        let blurb = if busy {
+            "Gemini is planning the cut…"
+        } else if has_secs {
+            "Gemini plans the whole cut from the song sections, your takes, groups and notes (sent as text, no audio or footage). You can undo it and keep editing."
+        } else {
+            "Gemini plans the whole cut from the bars, your takes, groups and notes (sent as text). Find the song sections first for a better cut."
+        };
+        for l in wrap_lines(ui, blurb, font(12.0), w, 4) {
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), MUTED);
+            y += 17.0;
+        }
+        y += 8.0;
+        let br = Rect::from_min_size(pos2(x, y), vec2(w, 32.0));
+        fill(ui, br, 7, BG);
+        border(ui, br, 7, LINE2);
+        {
+            let ed = self.ed.as_mut().unwrap();
+            ui.put(br, egui::TextEdit::singleline(&mut ed.ai_brief).font(font(12.5)).frame(egui::Frame::NONE).margin(vec2(10.0, 8.0)).hint_text("Brief (optional): e.g. favour the singer, fast in choruses"));
+        }
+        y += 32.0 + 10.0;
+        let text = if busy { "Planning…" } else { "AI cut" };
+        let bw = text_w(ui, text, bold(13.0)) + 30.0 + 25.0;
+        let b = Rect::from_min_size(pos2(x, y), vec2(bw, 34.0));
+        if primary(ui, Id::new("i_aicut"), b, text, Some(&self.icons), "wand").clicked() && !busy {
+            self.run_ai_cut(ctx);
+        }
+        y + 34.0
+    }
+
     /// The band of sections under the ruler. `x_of` maps song time (ms) to x.
     pub fn sections_band(&mut self, ui: &mut Ui, band: Rect, gutter_x: f32, lane_left: f32, lane_right: f32, x_of: &dyn Fn(f64) -> f32) {
         let Some(secs) = self.ed.as_ref().unwrap().sections.clone() else { return };
