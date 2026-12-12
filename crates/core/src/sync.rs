@@ -19,7 +19,12 @@ pub const GOOD_SCORE: f32 = 9.0;
 
 /// 16 kHz mono -> the 4 kHz signal sync works on: decimated, first [`MAX_SECS`] only, DC and rumble removed.
 pub fn prepare(pcm16k: &[f32]) -> Vec<f32> {
-    let n = (pcm16k.len() / 4).min(MAX_SECS * RATE as usize);
+    prepare_secs(pcm16k, MAX_SECS)
+}
+
+/// [`prepare`] with a different cap on how much of the file is kept.
+pub fn prepare_secs(pcm16k: &[f32], max_secs: usize) -> Vec<f32> {
+    let n = (pcm16k.len() / 4).min(max_secs * RATE as usize);
     let mut v: Vec<f32> = (0..n).map(|i| pcm16k[i * 4..i * 4 + 4].iter().sum::<f32>() / 4.0).collect();
     // high-pass by subtracting a ~16 ms moving average
     let w = 64usize;
@@ -44,9 +49,46 @@ pub struct Match {
     pub score: f32,
 }
 
-/// Where `other` sits relative to `reference`. Both must come from [`prepare`].
-pub fn estimate(reference: &[f32], other: &[f32]) -> Option<Match> {
-    if reference.len() < RATE as usize || other.len() < RATE as usize {
+/// GCC-PHAT cross-correlation of two [`prepare`]d signals for lags `lo..=hi` samples, where a
+/// positive lag means `other` starts that many samples after `reference`.
+pub struct Correlation {
+    pub lo: i64,
+    pub values: Vec<f32>,
+}
+
+impl Correlation {
+    pub fn hi(&self) -> i64 {
+        self.lo + self.values.len() as i64 - 1
+    }
+    pub fn at(&self, k: i64) -> f32 {
+        if k < self.lo || k > self.hi() {
+            return 0.0;
+        }
+        self.values[(k - self.lo) as usize]
+    }
+    /// Mean and standard deviation over all lags (peak scores are z-scores against these).
+    pub fn stats(&self) -> (f64, f64) {
+        let (mut sum, mut sum2) = (0.0f64, 0.0f64);
+        for &v in &self.values {
+            sum += v as f64;
+            sum2 += (v as f64) * (v as f64);
+        }
+        let cnt = self.values.len().max(1) as f64;
+        let mean = sum / cnt;
+        (mean, (sum2 / cnt - mean * mean).max(1e-18).sqrt())
+    }
+    /// Sub-sample position of the peak at `k` (parabolic refinement).
+    pub fn refine(&self, k: i64) -> f64 {
+        let (y0, y1, y2) = (self.at(k - 1) as f64, self.at(k) as f64, self.at(k + 1) as f64);
+        let denom = y0 - 2.0 * y1 + y2;
+        let frac = if denom.abs() > 1e-12 { (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5) } else { 0.0 };
+        k as f64 + frac
+    }
+}
+
+/// Cross-correlate with lags limited to `max_lag` samples either way.
+pub fn correlate(reference: &[f32], other: &[f32], max_lag: usize) -> Option<Correlation> {
+    if reference.is_empty() || other.is_empty() {
         return None;
     }
     let (na, nb) = (reference.len(), other.len());
@@ -74,37 +116,35 @@ pub fn estimate(reference: &[f32], other: &[f32]) -> Option<Match> {
     ifft.process(&mut a);
 
     // r[k] = sum_n reference[n + k] * other[n]; peak at k >= 0 means `other` starts k samples later.
-    let max_lag = (MAX_LAG_SECS * RATE as usize).min(n / 2 - 1);
-    let at = |k: i64| -> f32 {
-        let idx = if k >= 0 { k as usize } else { n - (-k) as usize };
-        a[idx].re
-    };
+    let max_lag = max_lag.min(n / 2 - 1);
     let lo = -(nb as i64 - 1).min(max_lag as i64);
     let hi = (na as i64 - 1).min(max_lag as i64);
-    let (mut best_k, mut best_v) = (0i64, f32::MIN);
-    let (mut sum, mut sum2, mut cnt) = (0.0f64, 0.0f64, 0u64);
-    for k in lo..=hi {
-        let v = at(k);
-        sum += v as f64;
-        sum2 += (v as f64) * (v as f64);
-        cnt += 1;
-        if v > best_v {
-            best_v = v;
-            best_k = k;
-        }
-    }
-    if cnt < 2 {
+    if hi < lo {
         return None;
     }
-    let mean = sum / cnt as f64;
-    let var = (sum2 / cnt as f64 - mean * mean).max(1e-18);
-    let score = ((best_v as f64 - mean) / var.sqrt()) as f32;
+    let values = (lo..=hi)
+        .map(|k| {
+            let idx = if k >= 0 { k as usize } else { n - (-k) as usize };
+            a[idx].re
+        })
+        .collect();
+    Some(Correlation { lo, values })
+}
 
-    // parabolic refinement of the peak
-    let (y0, y1, y2) = (at(best_k - 1) as f64, best_v as f64, at(best_k + 1) as f64);
-    let denom = y0 - 2.0 * y1 + y2;
-    let frac = if denom.abs() > 1e-12 { (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5) } else { 0.0 };
-    let samples = best_k as f64 + frac;
+/// Where `other` sits relative to `reference`. Both must come from [`prepare`].
+pub fn estimate(reference: &[f32], other: &[f32]) -> Option<Match> {
+    if reference.len() < RATE as usize || other.len() < RATE as usize {
+        return None;
+    }
+    let c = correlate(reference, other, MAX_LAG_SECS * RATE as usize)?;
+    if c.values.len() < 2 {
+        return None;
+    }
+    let (best_i, best_v) = c.values.iter().enumerate().fold((0usize, f32::MIN), |b, (i, &v)| if v > b.1 { (i, v) } else { b });
+    let best_k = c.lo + best_i as i64;
+    let (mean, sd) = c.stats();
+    let score = ((best_v as f64 - mean) / sd) as f32;
+    let samples = c.refine(best_k);
     Some(Match { offset_ms: (samples * 1000.0 / RATE as f64).round() as i64, score })
 }
 

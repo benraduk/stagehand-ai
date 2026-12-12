@@ -4,6 +4,11 @@
 //! lined up on. An angle's file starts at `offset_ms` on that clock. A [`Seg`] says "from `start_ms`
 //! to `end_ms` show this angle"; the edit is the list of segments played back to back, so a gap
 //! between two segments is a section that was cut out (a ripple delete).
+//!
+//! Stagehand adds a **master track**: a separate mastered audio file (the song). When a project
+//! has one, the shared clock *is* the master: timeline 0 is the first sample of the song, the
+//! timeline is exactly as long as the song, every angle's `offset_ms` says where its first frame
+//! sits on the song, and the sound of the edit is always the master, never a camera microphone.
 
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +60,49 @@ pub fn letter(i: usize) -> String {
     s
 }
 
+/// The mastered song every take is synced to. Audio only; never trimmed, moved or replaced.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Master {
+    pub path: String,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub channels: u16,
+}
+
+/// How an angle's place on the master was decided.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStatus {
+    /// Not synced yet (or the project has no master and uses EditAI's camera-to-camera sync).
+    #[default]
+    Unsynced,
+    /// One clear match; safe to use.
+    Confident,
+    /// Two or more equally good places on the song (a take of a repeated chorus): needs a choice.
+    Ambiguous,
+    /// No usable match (no sound, wrong song, too quiet).
+    Failed,
+    /// Set by hand; re-syncing leaves it alone.
+    Manual,
+}
+
+impl SyncStatus {
+    /// Can the angle be shown? Ambiguous and failed takes are never placed automatically.
+    pub fn usable(self) -> bool {
+        matches!(self, SyncStatus::Confident | SyncStatus::Manual | SyncStatus::Unsynced)
+    }
+}
+
+/// One possible place for a take on the master, for the user (or an agent) to choose between.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SyncCandidate {
+    pub offset_ms: i64,
+    /// Peak height relative to the best candidate (1.0 = the best).
+    pub peak: f32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Angle {
     pub id: String,
@@ -74,6 +122,18 @@ pub struct Angle {
     /// What this angle shows ("wide", "host close-up"): shown to Claude.
     #[serde(default)]
     pub note: String,
+    /// Sync against the master (master projects only).
+    #[serde(default)]
+    pub sync_status: SyncStatus,
+    /// Camera clock error against the master, parts per million (positive: the camera runs fast).
+    #[serde(default)]
+    pub drift_ppm: f64,
+    /// Ranges of the master (ms) where this take's sound agrees with the song.
+    #[serde(default)]
+    pub coverage: Vec<(u64, u64)>,
+    /// Other places this take could belong when the match is ambiguous, best first.
+    #[serde(default)]
+    pub candidates: Vec<SyncCandidate>,
 }
 
 impl Angle {
@@ -125,8 +185,11 @@ pub struct Project {
     pub id: String,
     pub title: String,
     pub created_ms: u64,
+    /// The song. When set, it is the clock and the only sound of the edit (see the module docs).
+    #[serde(default)]
+    pub master: Option<Master>,
     pub angles: Vec<Angle>,
-    /// Which angle's microphone is the sound of the edit.
+    /// Which angle's microphone is the sound of the edit (projects without a master).
     pub audio: usize,
     pub segs: Vec<Seg>,
     pub transcribed: bool,
@@ -136,8 +199,12 @@ pub struct Project {
     pub applied_rev: u32,
 }
 
+/// `PlanSeg::angle` of an audio piece that comes from the master track rather than a camera.
+pub const MASTER: usize = usize::MAX;
+
 /// One piece of the final video or audio: play `len_ms` of angle `angle` starting at `src_ms` in its
-/// file, at `out_ms` in the output. `t_ms` is the same moment on the timeline.
+/// file, at `out_ms` in the output. `t_ms` is the same moment on the timeline. For audio pieces
+/// `angle` may be [`MASTER`].
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
 pub struct PlanSeg {
     pub out_ms: u64,
@@ -179,18 +246,38 @@ impl Plan {
 }
 
 impl Project {
-    /// End of the last angle on the timeline.
+    /// Length of the timeline: the song when there is a master, else the end of the last angle.
     pub fn timeline_len(&self) -> u64 {
-        self.angles.iter().map(|a| a.span().1).max().unwrap_or(0)
+        match &self.master {
+            Some(m) => m.duration_ms,
+            None => self.angles.iter().map(|a| a.span().1).max().unwrap_or(0),
+        }
+    }
+
+    pub fn has_master(&self) -> bool {
+        self.master.is_some()
+    }
+
+    /// Angles that may be shown: everything without a master; with one, only takes whose sync is
+    /// usable (ambiguous and failed takes wait for a decision).
+    pub fn usable(&self, i: usize) -> bool {
+        self.angles.get(i).map_or(false, |a| !self.has_master() || a.sync_status.usable())
     }
 
     pub fn out_len(&self) -> u64 {
         self.segs.iter().map(Seg::len).sum()
     }
 
-    /// Everything some angle covers, as sorted, merged ranges.
+    /// Everything some usable angle covers, as sorted, merged ranges (clipped to the song when
+    /// there is a master).
     pub fn union_coverage(&self) -> Vec<(u64, u64)> {
-        let mut r: Vec<(u64, u64)> = self.angles.iter().map(Angle::span).filter(|s| s.1 > s.0).collect();
+        let end = if self.has_master() { self.timeline_len() } else { u64::MAX };
+        let mut r: Vec<(u64, u64)> = (0..self.angles.len())
+            .filter(|&i| self.usable(i))
+            .map(|i| self.angles[i].span())
+            .map(|(s, e)| (s.min(end), e.min(end)))
+            .filter(|s| s.1 > s.0)
+            .collect();
         r.sort();
         let mut out: Vec<(u64, u64)> = Vec::new();
         for (s, e) in r {
@@ -235,6 +322,10 @@ impl Project {
     /// Shift every angle so the earliest one starts at 0. Returns how far the timeline moved
     /// (things stored in timeline time, like the transcript, must move by the same amount).
     pub fn rebase(&mut self) -> i64 {
+        // with a master the song is the clock: takes may start before it (negative offsets)
+        if self.has_master() {
+            return 0;
+        }
         let min = self.angles.iter().map(|a| a.offset_ms).min().unwrap_or(0);
         if min != 0 {
             for a in &mut self.angles {
@@ -423,7 +514,7 @@ impl Project {
         let mut out = Vec::new();
         let mut p = s;
         while p < e {
-            if self.angles[a].covers(p) {
+            if self.usable(a) && self.angles[a].covers(p) {
                 let end = self.angles[a].span().1.min(e);
                 out.push((p, end, a));
                 p = end;
@@ -434,7 +525,7 @@ impl Project {
             let own_start = self.angles[a].span().0;
             let limit = if own_start > p { own_start.min(e) } else { e };
             let best = (0..self.angles.len())
-                .filter(|&b| b != a && self.angles[b].covers(p))
+                .filter(|&b| b != a && self.usable(b) && self.angles[b].covers(p))
                 .max_by_key(|&b| (self.angles[b].span().1, std::cmp::Reverse(b)));
             match best {
                 Some(b) => {
@@ -458,7 +549,10 @@ impl Project {
             for (a, b, ang) in self.cover(s.angle, s.start_ms, s.end_ms) {
                 plan.video.push(PlanSeg { out_ms: out + (a - s.start_ms), t_ms: a, src_ms: self.angles[ang].src_ms(a), len_ms: b - a, angle: ang });
             }
-            if self.audio < self.angles.len() {
+            if self.has_master() {
+                // the song plays straight through under every shot: timeline time is master time
+                plan.audio.push(PlanSeg { out_ms: out, t_ms: s.start_ms, src_ms: s.start_ms, len_ms: s.len(), angle: MASTER });
+            } else if self.audio < self.angles.len() {
                 for (a, b, ang) in self.cover(self.audio, s.start_ms, s.end_ms) {
                     if self.angles[ang].has_audio {
                         plan.audio.push(PlanSeg { out_ms: out + (a - s.start_ms), t_ms: a, src_ms: self.angles[ang].src_ms(a), len_ms: b - a, angle: ang });
@@ -581,5 +675,79 @@ mod tests {
         p.angles[0].offset_ms = 3_000;
         p.rebase();
         assert_eq!(p.angles.iter().map(|a| a.offset_ms).min(), Some(0));
+    }
+
+    // ───────── master track
+
+    fn master_proj() -> Project {
+        // a 4-minute song; take 0 starts 2 s before the song, take 1 covers 30 s..150 s, take 2 is
+        // a chorus-only take that matched two choruses equally
+        let mut a0 = angle(-2_000, 245_000);
+        a0.sync_status = SyncStatus::Confident;
+        let mut a1 = angle(30_000, 120_000);
+        a1.sync_status = SyncStatus::Confident;
+        let mut a2 = angle(60_000, 20_000);
+        a2.sync_status = SyncStatus::Ambiguous;
+        a2.candidates = vec![SyncCandidate { offset_ms: 60_000, peak: 1.0 }, SyncCandidate { offset_ms: 150_000, peak: 0.98 }];
+        let mut p = Project {
+            master: Some(Master { path: "/song.wav".into(), duration_ms: 240_000, sample_rate: 48_000, channels: 2 }),
+            angles: vec![a0, a1, a2],
+            ..Default::default()
+        };
+        p.reset_edit(0);
+        p
+    }
+
+    #[test]
+    fn master_is_the_clock() {
+        let mut p = master_proj();
+        assert_eq!(p.timeline_len(), 240_000, "the timeline is the song, not the longest take");
+        assert_eq!(p.segs, vec![Seg { start_ms: 0, end_ms: 240_000, angle: 0 }], "a take running past the song is clipped to it");
+        assert_eq!(p.rebase(), 0, "an early-starting take does not move the song");
+        assert_eq!(p.angles[0].offset_ms, -2_000);
+        assert_eq!(p.angles[0].src_ms(0), 2_000, "song start is 2 s into the take");
+    }
+
+    #[test]
+    fn master_is_the_only_sound() {
+        let mut p = master_proj();
+        p.assign(40_000, 80_000, 1);
+        let plan = p.plan();
+        assert!(plan.audio.iter().all(|s| s.angle == MASTER), "no camera microphone in the mix");
+        let mut at = 0;
+        for s in &plan.audio {
+            assert_eq!(s.out_ms, at, "audio tiles the output");
+            assert_eq!(s.src_ms, s.t_ms, "master time is timeline time");
+            at += s.len_ms;
+        }
+        assert_eq!(at, 240_000);
+        assert_eq!(plan.out_len, 240_000);
+        let b = plan.video.iter().find(|v| v.angle == 1).unwrap();
+        assert_eq!((b.t_ms, b.src_ms), (40_000, 10_000));
+    }
+
+    #[test]
+    fn ambiguous_takes_are_never_shown() {
+        let mut p = master_proj();
+        assert!(!p.usable(2));
+        p.assign(60_000, 80_000, 2);
+        let plan = p.plan();
+        assert!(plan.video.iter().all(|v| v.angle != 2), "an unresolved take is replaced by a synced one");
+        let total: u64 = plan.video.iter().map(|v| v.len_ms).sum();
+        assert_eq!(total, plan.out_len, "the borrowed angle fills the gap");
+        // choosing a candidate makes it usable
+        p.angles[2].offset_ms = p.angles[2].candidates[1].offset_ms;
+        p.angles[2].sync_status = SyncStatus::Manual;
+        p.assign(150_000, 170_000, 2);
+        assert!(p.plan().video.iter().any(|v| v.angle == 2 && v.t_ms == 150_000 && v.src_ms == 0));
+    }
+
+    #[test]
+    fn old_projects_still_load() {
+        let json = r#"{"id":"p1","title":"t","created_ms":0,"angles":[{"id":"a","name":"A","path":"/a.mp4","duration_ms":1000,"width":1,"height":1,"fps":30.0,"has_audio":true,"offset_ms":0,"sync_score":12.0,"sync_manual":false}],"audio":0,"segs":[],"transcribed":false,"model":"","export":{"dir":"","size":"1080","codec":"h264"},"applied_rev":0}"#;
+        let p: Project = serde_json::from_str(json).unwrap();
+        assert!(p.master.is_none());
+        assert_eq!(p.angles[0].sync_status, SyncStatus::Unsynced);
+        assert!(p.usable(0));
     }
 }

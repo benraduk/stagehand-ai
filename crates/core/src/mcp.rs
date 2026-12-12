@@ -6,6 +6,8 @@
 //! stills of every camera come back as one picture.
 
 use crate::autocut;
+use crate::master_project;
+use crate::probe;
 use crate::project::{letter, new_id, Project};
 use crate::store;
 use crate::transcript::{fmt_ts, join, sentences, Sentence, Word};
@@ -20,7 +22,12 @@ decide which camera is on screen at each moment. Workflow: (1) get_project for t
 set_angle_note to remember it (e.g. \"wide\", \"host close-up\"); (4) set_edit with switch points: cut to whoever is speaking when they start, \
 use the wide for openings, transitions and reactions, keep shots at least ~2 seconds and cut on sentence starts so it feels natural; \
 use `remove` for dead air, false starts and retakes. For a fast first pass call auto_cut, and remove_silences to tighten pauses. \
-The edit appears live in the app and the user can undo it and keep editing by hand. Do not paste transcript text back; confirm briefly.";
+The edit appears live in the app and the user can undo it and keep editing by hand. Do not paste transcript text back; confirm briefly. \
+Music videos: a project can have a master track (the mastered song). Then the song is the clock and the only sound, and every \
+camera take is synced to it. Use create_music_project with the song and the camera files, then get_sync_report. A take marked \
+ambiguous matches more than one place in the song (usually a repeated chorus) and is hidden until someone picks: ask the user, or \
+pick with set_sync if the take's file name or notes make it clear. A failed take has no usable match; set_sync with offset_s \
+places it by hand. Re-run sync_to_master after adding files; takes set by hand are kept.";
 
 fn tools() -> Value {
     json!([
@@ -33,6 +40,35 @@ fn tools() -> Value {
         "name": "get_project",
         "description": "Start here. The cameras (letter, name, resolution, where each starts on the shared timeline, what it shows), which one carries the sound, the length, how many shots the current edit has, and whether the transcript is ready.",
         "inputSchema": {"type":"object","properties":{"project":{"type":"string","description":"Project id or title fragment. Default: the project open in the app."}}}
+      },
+      {
+        "name": "create_music_project",
+        "description": "Make a music-video project from the mastered song and the camera takes (file paths on this computer), then sync every take to the song unless sync is false. Returns the sync report.",
+        "inputSchema": {"type":"object","required":["master","takes"],"properties":{
+          "master":{"type":"string","description":"Path to the mastered song (wav, aiff, flac, mp3, m4a)."},
+          "takes":{"type":"array","items":{"type":"string"},"description":"Paths to the camera files (mov, mp4)."},
+          "sync":{"type":"boolean","description":"Sync now (default true)."}
+        }}
+      },
+      {
+        "name": "sync_to_master",
+        "description": "Sync every take of a music project to its master track again (takes set by hand are kept). Returns the sync report.",
+        "inputSchema": {"type":"object","properties":{"project":{"type":"string","description":"Project id, folder or title fragment. Default: the project open in the app."}}}
+      },
+      {
+        "name": "get_sync_report",
+        "description": "Where each take sits on the song: status (synced, ambiguous, failed, manual, unsynced), start time, clock drift, how much of the song it really covers, and the candidate places for ambiguous takes.",
+        "inputSchema": {"type":"object","properties":{"project":{"type":"string","description":"Project id, folder or title fragment. Default: the project open in the app."}}}
+      },
+      {
+        "name": "set_sync",
+        "description": "Place one take on the song by hand: pick one of its candidates (1 = best, as get_sync_report lists them) or give where its first frame sits on the song in seconds (negative if it started before the song).",
+        "inputSchema": {"type":"object","required":["angle"],"properties":{
+          "project":{"type":"string"},
+          "angle":{"type":"string","description":"Take letter (A, B...), name, or number."},
+          "candidate":{"type":"integer","minimum":1},
+          "offset_s":{"type":"number"}
+        }}
       },
       {
         "name": "get_transcript",
@@ -218,6 +254,9 @@ fn tool_project(args: &Value) -> Result<Value, String> {
         p.segs.len(),
         if p.transcribed { "ready" } else { "still being made" }
     );
+    if let Some(m) = &p.master {
+        s.push_str(&format!("Master track (the song, the only sound): {} · {}\n", m.path, ts(m.duration_ms)));
+    }
     for (i, a) in p.angles.iter().enumerate() {
         s.push_str(&format!(
             "{}  {}  {}x{} {:.0}fps  on timeline {}–{}{}{}{}\n",
@@ -228,12 +267,73 @@ fn tool_project(args: &Value) -> Result<Value, String> {
             a.fps,
             ts(a.span().0),
             ts(a.span().1),
-            if i == p.audio { "  · carries the sound" } else { "" },
-            if a.sync_score > 0.0 && a.sync_score < crate::sync::GOOD_SCORE && !a.sync_manual { "  · sync is uncertain" } else { "" },
+            if p.has_master() {
+                match a.sync_status {
+                    crate::project::SyncStatus::Ambiguous => "  · ambiguous: hidden until placed (get_sync_report)",
+                    crate::project::SyncStatus::Failed => "  · not synced: hidden",
+                    crate::project::SyncStatus::Manual => "  · placed by hand",
+                    crate::project::SyncStatus::Unsynced => "  · not synced yet",
+                    crate::project::SyncStatus::Confident => "",
+                }
+            } else if i == p.audio {
+                "  · carries the sound"
+            } else {
+                ""
+            },
+            if !p.has_master() && a.sync_score > 0.0 && a.sync_score < crate::sync::GOOD_SCORE && !a.sync_manual { "  · sync is uncertain" } else { "" },
             if a.note.is_empty() { String::new() } else { format!("  · {}", a.note) }
         ));
     }
     Ok(text_result(s))
+}
+
+fn report_text(dir: &Path, r: &master_project::SyncReport) -> String {
+    let hidden = r.takes.iter().filter(|t| !t.status.usable()).count();
+    let mut s = format!("Project: {}\n{}", dir.display(), master_project::report_table(r));
+    if hidden > 0 {
+        s.push_str(&format!("{hidden} take(s) are hidden until placed (ambiguous or failed).\n"));
+    }
+    s
+}
+
+fn tool_create_music(args: &Value) -> Result<Value, String> {
+    let master = args.get("master").and_then(Value::as_str).ok_or("give the song's path as master")?;
+    let takes: Vec<PathBuf> = args.get("takes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect()).unwrap_or_default();
+    let (dir, mut p) = master_project::create(Path::new(master), &takes, &probe::probe_video)?;
+    if args.get("sync").and_then(Value::as_bool) == Some(false) {
+        return Ok(text_result(format!("Made \"{}\" with {} takes at {}. Not synced yet: call sync_to_master.", p.title, p.angles.len(), dir.display())));
+    }
+    let r = master_project::sync(&dir, &mut p, &master_project::decode_portable)?;
+    Ok(text_result(report_text(&dir, &r)))
+}
+
+fn tool_sync_master(args: &Value) -> Result<Value, String> {
+    let mut l = load(args)?;
+    let r = master_project::sync(&l.dir, &mut l.p, &master_project::decode_portable)?;
+    Ok(text_result(report_text(&l.dir, &r)))
+}
+
+fn tool_sync_report(args: &Value) -> Result<Value, String> {
+    let l = load(args)?;
+    let r = master_project::current_report(&l.dir, &l.p)?;
+    Ok(text_result(report_text(&l.dir, &r)))
+}
+
+fn tool_set_sync(args: &Value) -> Result<Value, String> {
+    let mut l = load(args)?;
+    let i = angle_ref(&l.p, args.get("angle").and_then(Value::as_str).unwrap_or(""))?;
+    let candidate = match args.get("candidate").and_then(Value::as_u64) {
+        Some(0) => return Err("candidates are numbered from 1".into()),
+        c => c.map(|c| c as usize - 1),
+    };
+    let offset = args.get("offset_s").and_then(Value::as_f64).map(|s| (s * 1000.0).round() as i64);
+    if offset.is_some() == candidate.is_some() {
+        return Err("give either candidate or offset_s".into());
+    }
+    let off = master_project::set_sync(&l.dir, &mut l.p, i, offset, candidate)?;
+    let r = master_project::current_report(&l.dir, &l.p)?;
+    store::write_json(&master_project::report_file(&l.dir), &r)?;
+    Ok(text_result(format!("{} now starts at {} on the song (set by hand).", letter(i), master_project::clock(off))))
 }
 
 fn tool_transcript(args: &Value) -> Result<Value, String> {
@@ -462,6 +562,10 @@ fn call_tool(name: &str, args: &Value) -> Value {
     let r = match name {
         "list_projects" => tool_list_projects(),
         "get_project" => tool_project(args),
+        "create_music_project" => tool_create_music(args),
+        "sync_to_master" => tool_sync_master(args),
+        "get_sync_report" => tool_sync_report(args),
+        "set_sync" => tool_set_sync(args),
         "get_transcript" => tool_transcript(args),
         "get_frames" => tool_frames(args),
         "set_angle_note" => tool_note(args),
@@ -564,11 +668,59 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let r = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 13);
+    }
+
+    /// Tests that point STAGEHAND_HOME somewhere run one at a time.
+    static HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn music_project_sync_tools() {
+        let _g = HOME.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::audio::tests::write_wav;
+        let tmp = std::env::temp_dir().join(format!("sh-mcp-music-{}", new_id("")));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // the song: shaped noise; the camera take is the committed MOV, which does not match it
+        let mut seed = 7u64;
+        let song: Vec<f32> = (0..16_000 * 20)
+            .map(|i| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((seed >> 33) as f32 / (1u64 << 31) as f32 - 0.5) * (0.6 + 0.4 * ((i as f32) / 7000.0).sin())
+            })
+            .collect();
+        let master = tmp.join("song.wav");
+        write_wav(&master, 16_000, 1, &song.iter().map(|&x| vec![x]).collect::<Vec<_>>());
+        let take = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/take-aac.mov");
+        let home = tmp.join("home");
+        std::env::set_var("STAGEHAND_HOME", &home);
+
+        let r = call_tool("create_music_project", &json!({"master": master, "takes": [take]}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let t = r["content"][0]["text"].as_str().unwrap();
+        assert!(t.contains("failed") && t.contains("hidden until placed"), "{t}");
+        let dir = PathBuf::from(t.lines().next().unwrap().trim_start_matches("Project: "));
+
+        let q = json!({"project": dir});
+        let t = call_tool("get_project", &q)["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(t.contains("Master track") && t.contains("not synced: hidden"), "{t}");
+
+        let r = call_tool("set_sync", &json!({"project": dir, "angle": "A", "offset_s": 4.25}));
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("0:04.250"), "{r}");
+        let t = call_tool("get_sync_report", &q)["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(t.contains("manual") && !t.contains("hidden until placed"), "{t}");
+        assert_eq!(master_project::load_report(&dir).unwrap().takes[0].offset_ms, 4250);
+
+        assert_eq!(call_tool("set_sync", &json!({"project": dir, "angle": "A"}))["isError"], true);
+        assert_eq!(call_tool("set_sync", &json!({"project": dir, "angle": "A", "candidate": 1}))["isError"], true); // no candidates
+
+        let t = call_tool("sync_to_master", &q)["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(t.contains("manual"), "hand placement survives a re-sync: {t}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn end_to_end_with_a_project() {
+        let _g = HOME.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("ea-test-{}", new_id("")));
         std::env::set_var("STAGEHAND_HOME", &tmp);
         let dir = tmp.join("t.stagehand");
