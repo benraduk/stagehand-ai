@@ -35,7 +35,11 @@ bar lines (`bars` per shot) to refine with set_edit. Cuts land on frame boundari
 Camera groups (nested multicam): set_groups bundles takes, usually one group per band member (suggest: true guesses them from \
 file names). Each group has its own cut over the whole song that keeps running while the group is off screen; the main cut \
 switches between groups and loose takes. set_edit and auto_cut with `group` cut inside one group; without it they cut the main \
-edit, where `angle` may name a group. get_edit shows both levels.";
+edit, where `angle` may name a group. get_edit shows both levels. \
+Song sections: find_sections has Gemini listen to the song (with the user's own key) and name its sections the way the song's \
+genre does (verse, chorus, build, drop, breakdown...), snapped to bars. get_song lists stored sections; use them to plan the cut, \
+e.g. hold shots longer in verses and cut faster in choruses and drops. Only call find_sections when get_song shows none or the \
+user asks, since it costs the user an API call.";
 
 fn tools() -> Value {
     json!([
@@ -144,6 +148,14 @@ fn tools() -> Value {
           "min_s":{"type":"number","description":"Shortest shot (default 3.5)."},
           "max_s":{"type":"number","description":"Longest shot (default 9)."},
           "angles":{"type":"array","items":{"type":"string"},"description":"Cameras to use (default all)."}
+        }}
+      },
+      {
+        "name": "find_sections",
+        "description": "Music projects: send the song's audio (only the song, with the user's own Gemini key) to Gemini, which names its sections the way the genre does (intro, verse, chorus, drop, breakdown...), snapped to bars. Stored in the project; get_song lists them afterwards. Takes up to a minute. `again: true` replaces stored sections.",
+        "inputSchema": {"type":"object","properties":{
+          "project":{"type":"string"},
+          "again":{"type":"boolean","description":"Ask again even if sections are stored."}
         }}
       },
       {
@@ -464,6 +476,13 @@ fn tool_song(args: &Value) -> Result<Value, String> {
         s.push_str(&format!("{} {}", i + 1, ts(*d)));
         s.push_str(if (i + 1) % 8 == 0 || i + 1 == n { "\n" } else { "  " });
     }
+    match crate::sections::load(&l.dir) {
+        Some(x) if !x.sections.is_empty() => {
+            let g = if x.genre.is_empty() { String::new() } else { format!(" ({})", x.genre) };
+            s.push_str(&format!("Sections{g}:\n{}", crate::sections::table(&x)));
+        }
+        _ => s.push_str("Sections: none yet (find_sections can name them)\n"),
+    }
     s.push_str("Takes:\n");
     for (i, a) in p.angles.iter().enumerate() {
         if !p.usable(i) {
@@ -477,6 +496,21 @@ fn tool_song(args: &Value) -> Result<Value, String> {
         s.push_str(&format!("{}  {}  {}–{}  {bars}{}\n", letter(i), a.name, ts(a0), ts(a1.min(len)), if a.note.is_empty() { String::new() } else { format!("  · {}", a.note) }));
     }
     Ok(text_result(s))
+}
+
+fn tool_find_sections(args: &Value) -> Result<Value, String> {
+    let l = load(args)?;
+    if l.p.master.is_none() {
+        return Err("Song sections need a music project (a song plus takes).".into());
+    }
+    let again = args.get("again").and_then(Value::as_bool).unwrap_or(false);
+    let (x, fresh) = match crate::sections::load(&l.dir) {
+        Some(x) if !again && !x.sections.is_empty() => (x, false),
+        _ => (crate::sections::find(&l.dir, &l.p)?, true),
+    };
+    let g = if x.genre.is_empty() { String::new() } else { format!("{} · ", x.genre) };
+    let how = if fresh { "found" } else { "already stored (again: true to ask again)" };
+    Ok(text_result(format!("{g}{} sections {how}:\n{}", x.sections.len(), crate::sections::table(&x))))
 }
 
 fn tool_transcript(args: &Value) -> Result<Value, String> {
@@ -847,6 +881,7 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "auto_cut" => tool_auto_cut(args),
         "remove_silences" => tool_silences(args),
         "set_groups" => tool_set_groups(args),
+        "find_sections" => tool_find_sections(args),
         _ => Err(format!("unknown tool {name}")),
     };
     r.unwrap_or_else(error_result)
@@ -947,11 +982,11 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let r = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 16);
     }
 
     /// Tests that point STAGEHAND_HOME somewhere run one at a time.
-    static HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::store::TEST_HOME as HOME;
 
     #[test]
     fn music_project_sync_tools() {
@@ -1071,6 +1106,17 @@ mod tests {
         assert!(t.contains("1 0:00.5") && t.contains("10 0:18.5"), "{t}");
         assert!(t.contains("B  Close  0:04.0–0:20.0  bars 3–10"), "{t}");
         assert!(t.contains("C  Chorus  not placed"), "{t}");
+        assert!(t.contains("Sections: none yet"), "{t}");
+        let secs = crate::sections::Sections {
+            sections: vec![crate::sections::Section { label: "Drop 1".into(), kind: "drop".into(), start_ms: 0, end_ms: 20_000, start_bar: 1, energy: "high".into(), notes: "four on the floor".into() }],
+            source: "test".into(),
+            genre: "EDM".into(),
+        };
+        crate::sections::save(&dir, &secs).unwrap();
+        let t = text(call_tool("get_song", &q));
+        assert!(t.contains("Sections (EDM):") && t.contains("Drop 1  bar 1") && t.contains("four on the floor"), "{t}");
+        let t = text(call_tool("find_sections", &q));
+        assert!(t.contains("already stored"), "stored sections are not asked for again: {t}");
 
         // switches on bars; time is never removed
         let r = call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A"},{"bar":3,"angle":"B"},{"bar":5,"angle":"A"}]}));
