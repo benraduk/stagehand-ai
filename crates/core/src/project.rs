@@ -296,6 +296,9 @@ impl Project {
         if self.audio >= n {
             self.audio = 0;
         }
+        if self.has_master() {
+            return self.normalize_music();
+        }
         let cover = self.union_coverage();
         let mut segs = std::mem::take(&mut self.segs);
         segs.retain(|s| s.angle < n);
@@ -314,7 +317,60 @@ impl Project {
     }
 
     /// One shot over the whole timeline on angle `angle`.
+    /// Music projects: the edit is always exactly the song, start to end, with no gaps. A stretch no
+    /// usable take covers stays in the edit and plays the song over black.
+    fn normalize_music(&mut self) {
+        let len = self.timeline_len();
+        let n = self.angles.len();
+        let mut segs = std::mem::take(&mut self.segs);
+        segs.retain(|s| s.angle < n && s.start_ms < len && s.end_ms > s.start_ms);
+        segs.sort_by_key(|s| (s.start_ms, s.end_ms));
+        let mut out: Vec<Seg> = Vec::new();
+        for s in segs {
+            let a = out.last().map_or(0, |l| l.end_ms).max(s.start_ms.min(len));
+            let b = s.end_ms.min(len);
+            if b <= a {
+                continue;
+            }
+            match out.last_mut() {
+                // a gap before this shot goes to the shot before it
+                Some(l) => l.end_ms = a,
+                None => {}
+            }
+            let a = if out.is_empty() { 0 } else { a };
+            out.push(Seg { start_ms: a, end_ms: b, angle: s.angle });
+        }
+        if out.is_empty() && len > 0 {
+            let first = (0..n).find(|&i| self.usable(i)).unwrap_or(0);
+            out.push(Seg { start_ms: 0, end_ms: len, angle: first });
+        }
+        if let Some(l) = out.last_mut() {
+            l.end_ms = len;
+        }
+        // fold shots too short to see into their neighbour
+        let mut i = 0;
+        while out.len() > 1 && i < out.len() {
+            if out[i].end_ms - out[i].start_ms < MIN_SEG_MS {
+                if i > 0 {
+                    out[i - 1].end_ms = out[i].end_ms;
+                } else {
+                    out[1].start_ms = out[0].start_ms;
+                }
+                out.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        self.segs = out;
+        self.merge_adjacent();
+    }
+
     pub fn reset_edit(&mut self, angle: usize) {
+        if self.has_master() {
+            let len = self.timeline_len();
+            self.segs = if len > 0 { vec![Seg { start_ms: 0, end_ms: len, angle }] } else { Vec::new() };
+            return self.normalize();
+        }
         self.segs = self.union_coverage().into_iter().map(|(s, e)| Seg { start_ms: s, end_ms: e, angle }).collect();
         self.normalize();
     }
@@ -562,7 +618,16 @@ impl Project {
                     out.push((p, end, b));
                     p = end;
                 }
-                None => p = limit.max(p + 1),
+                // nobody has footage here: skip to where the chosen angle or any usable one starts
+                None => {
+                    let next = (0..self.angles.len())
+                        .filter(|&b| self.usable(b))
+                        .map(|b| self.angles[b].span().0)
+                        .filter(|&st| st > p)
+                        .min()
+                        .unwrap_or(e);
+                    p = next.min(limit).max(p + 1);
+                }
             }
         }
         out
@@ -814,6 +879,30 @@ mod tests {
         assert_eq!(p.segs.first().unwrap().start_ms, 0);
         assert_eq!(p.segs.last().unwrap().end_ms, 10_000);
         assert_eq!(p.out_len(), 10_000);
+    }
+
+    #[test]
+    fn the_edit_is_always_the_whole_song() {
+        // takes cover 5–20 s and 30–50 s of a 60 s song
+        let mut p = Project { master: Some(Master { path: "song.wav".into(), duration_ms: 60_000, ..Default::default() }), ..Default::default() };
+        p.angles.push(Angle { offset_ms: 5_000, duration_ms: 15_000, sync_status: SyncStatus::Confident, has_audio: true, ..Default::default() });
+        p.angles.push(Angle { offset_ms: 30_000, duration_ms: 20_000, sync_status: SyncStatus::Confident, has_audio: true, ..Default::default() });
+        p.reset_edit(0);
+        assert_eq!((p.segs[0].start_ms, p.segs.last().unwrap().end_ms), (0, 60_000));
+        assert!(p.segs.windows(2).all(|w| w[0].end_ms == w[1].start_ms), "no gaps: {:?}", p.segs);
+        let plan = p.plan();
+        assert_eq!(plan.out_len, 60_000);
+        let sound: u64 = plan.audio.iter().map(|a| a.len_ms).sum();
+        assert_eq!(sound, 60_000, "the whole song plays");
+        assert!(plan.audio.iter().all(|a| a.out_ms == a.src_ms), "song time is output time");
+        // picture only where a take has footage; the rest is black
+        let pic: u64 = plan.video.iter().map(|v| v.len_ms).sum();
+        assert_eq!(pic, 35_000);
+        assert!(plan.video.iter().all(|v| v.out_ms == v.t_ms));
+        // a stray shot outside the song or a gap in the edit is repaired
+        p.segs = vec![Seg { start_ms: 2_000, end_ms: 10_000, angle: 1 }, Seg { start_ms: 12_000, end_ms: 70_000, angle: 0 }];
+        p.normalize();
+        assert_eq!(p.segs, vec![Seg { start_ms: 0, end_ms: 12_000, angle: 1 }, Seg { start_ms: 12_000, end_ms: 60_000, angle: 0 }]);
     }
 
     #[test]
