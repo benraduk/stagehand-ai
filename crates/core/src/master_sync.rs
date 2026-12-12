@@ -34,6 +34,16 @@ pub const WINDOW_SCORE: f32 = 7.0;
 pub const INLIER_MS: f64 = 5.0;
 /// Fit residual (RMS) above which a match is not trusted: a quarter of a 24 fps frame.
 pub const MAX_RESIDUAL_MS: f64 = 10.4;
+/// Below [`GOOD_SCORE`] the whole-take peak alone is not proof (musicians playing loudly over the
+/// playback, a close mic on one player, talking between takes all bury it). Peaks down to this
+/// height get a second check: the take's short windows must agree on the same place.
+pub const WEAK_SCORE: f32 = 5.0;
+/// How many of the strongest peaks get that second check.
+pub const WEAK_PEAKS: usize = 6;
+/// A weak peak is accepted when at least this many windows, and this share of them, line up on
+/// it within [`INLIER_MS`]. A wrong place gets none or one.
+pub const WEAK_MIN_WINDOWS: usize = 6;
+pub const WEAK_MIN_SHARE: f32 = 0.2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MasterMatch {
@@ -107,11 +117,12 @@ pub fn match_to_master(master: &[f32], take: &[f32]) -> MasterMatch {
         return MasterMatch::failed(0.0);
     }
     let Some(c) = correlate(master, take, master.len().max(take.len())) else { return MasterMatch::failed(0.0) };
-    let found = peaks(&c, 4);
+    let found = peaks(&c, WEAK_PEAKS.max(4));
     let Some(&(best_k, best_z)) = found.first() else { return MasterMatch::failed(0.0) };
     if best_z < GOOD_SCORE {
-        return MasterMatch::failed(best_z);
+        return weak_match(master, take, &c, &found, best_z);
     }
+    let found = &found[..4.min(found.len())];
     let rivals: Vec<(i64, f32)> = found.iter().copied().filter(|&(_, z)| z >= best_z * AMBIGUOUS_RATIO && z >= GOOD_SCORE).collect();
     let ambiguous = rivals.len() > 1;
     let candidates = if ambiguous {
@@ -127,6 +138,33 @@ pub fn match_to_master(master: &[f32], take: &[f32]) -> MasterMatch {
         m.candidates = candidates;
         // one of these is right, but we cannot say which: never trust it on its own
         m.confidence = m.confidence.min(1.0 - best_z.min(rivals[1].1) / best_z).min(0.2);
+    }
+    m
+}
+
+/// No peak is tall enough on its own: check the strongest few against the take's windows and keep
+/// the places where enough of them agree. One such place is a match; two or more far apart (a
+/// repeated chorus) are ambiguous; none is a failure.
+fn weak_match(master: &[f32], take: &[f32], c: &Correlation, found: &[(i64, f32)], best_z: f32) -> MasterMatch {
+    let sep = PEAK_SEPARATION_MS;
+    let mut good: Vec<MasterMatch> = Vec::new();
+    for &(k, z) in found.iter().filter(|p| p.1 >= WEAK_SCORE).take(WEAK_PEAKS) {
+        let m = refine(master, take, c.refine(k), z);
+        let agree = m.windows_used >= WEAK_MIN_WINDOWS && m.windows_used as f32 >= WEAK_MIN_SHARE * m.windows_total as f32;
+        if m.status == SyncStatus::Confident && agree && !good.iter().any(|g| (g.offset_ms - m.offset_ms).abs() <= sep) {
+            good.push(m);
+        }
+    }
+    // most agreeing windows first
+    good.sort_by(|a, b| b.windows_used.cmp(&a.windows_used));
+    let Some(mut m) = good.first().cloned() else { return MasterMatch::failed(best_z) };
+    // the peak was weak, so trust it less than a clear one even when the windows agree
+    m.confidence = m.confidence.min(0.6);
+    if good.len() > 1 {
+        let most = m.windows_used.max(1) as f32;
+        m.status = SyncStatus::Ambiguous;
+        m.candidates = good.iter().map(|g| SyncCandidate { offset_ms: g.offset_ms, peak: g.windows_used as f32 / most }).collect();
+        m.confidence = m.confidence.min(0.2);
     }
     m
 }
@@ -317,6 +355,33 @@ mod tests {
         match_to_master(&prepare_secs(master, MAX_SECS), &prepare_secs(take, MAX_SECS))
     }
 
+    /// A take whose sound is mostly the song but with loud stretches of something else (a player
+    /// right by the mic): the whole-take peak drops below the bar, yet most windows still agree.
+    fn buried_take(s: &[f32], level: f32) -> Vec<f32> {
+        let loud = noise(s.len() as f64 / SR as f64, 78, 1.0);
+        room(s, 11).iter().zip(loud.iter()).enumerate().map(|(i, (a, b))| if (i / sec(12.0)) % 3 == 1 { a + b * level * 3.0 } else { a + b * 0.3 }).collect()
+    }
+
+    #[test]
+    fn a_weak_peak_is_accepted_when_the_windows_agree() {
+        let s = song();
+        let mut take = noise(2.5, 9, 0.02);
+        take.extend(buried_take(&s, 5.0));
+        let m = run(&s, &take);
+        assert!(m.score < GOOD_SCORE, "the whole-take peak alone is not enough: {m:?}");
+        assert_eq!(m.status, SyncStatus::Confident, "{m:?}");
+        assert!((m.offset_ms + 2_500).abs() <= 2, "{m:?}");
+        assert!(m.windows_used >= WEAK_MIN_WINDOWS && m.confidence <= 0.6, "{m:?}");
+    }
+
+    #[test]
+    fn the_right_place_wins_even_when_it_is_not_the_tallest_peak() {
+        let s = song();
+        let m = run(&s, &buried_take(&s, 6.0));
+        assert_eq!(m.status, SyncStatus::Confident, "{m:?}");
+        assert!(m.offset_ms.abs() <= 2, "{m:?}");
+    }
+
     #[test]
     fn full_take_that_started_early() {
         let s = song();
@@ -420,5 +485,28 @@ mod tests {
         let s = song();
         let m = run(&s, &noise(30.0, 18, 0.001));
         assert_eq!(m.status, SyncStatus::Failed, "{m:?}");
+    }
+}
+
+#[cfg(test)]
+mod diag {
+    use super::*;
+    use crate::sync::prepare_secs;
+
+    /// SH_MASTER=song.wav SH_TAKE=take.mov cargo test --release -p stagehand-core diag -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn diag_real_files() {
+        let (Ok(m), Ok(t)) = (std::env::var("SH_MASTER"), std::env::var("SH_TAKE")) else { return };
+        let dec = |p: &str| crate::master_project::decode_portable(std::path::Path::new(p)).unwrap();
+        let master = prepare_secs(&dec(&m), MAX_SECS);
+        let take = prepare_secs(&dec(&t), MAX_SECS);
+        let c = correlate(&master, &take, master.len().max(take.len())).unwrap();
+        let found = peaks(&c, 8);
+        for &(k, z) in &found {
+            let r = refine(&master, &take, c.refine(k), z);
+            println!("peak at {:>8.3} s  z {:>5.2}  -> windows {}/{}  resid {:.2} ms  offset {} ms  drift {:.1} ppm", samples_to_ms(c.refine(k)) / 1000.0, z, r.windows_used, r.windows_total, r.residual_ms, r.offset_ms, r.drift_ppm);
+        }
+        println!("{:?}", match_to_master(&master, &take).status);
     }
 }
