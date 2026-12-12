@@ -644,8 +644,12 @@ impl Project {
                 plan.video.push(PlanSeg { out_ms: out + (a - s.start_ms), t_ms: a, src_ms: self.angles[ang].src_ms(a), len_ms: b - a, angle: ang });
             }
             if self.has_master() {
-                // the song plays straight through under every shot: timeline time is master time
-                plan.audio.push(PlanSeg { out_ms: out, t_ms: s.start_ms, src_ms: s.start_ms, len_ms: s.len(), angle: MASTER });
+                // the song plays straight through under every shot: timeline time is master time,
+                // so it is one unbroken piece of audio (no edit points that could click)
+                match plan.audio.last_mut() {
+                    Some(a) if a.out_ms + a.len_ms == out && a.src_ms + a.len_ms == s.start_ms => a.len_ms += s.len(),
+                    _ => plan.audio.push(PlanSeg { out_ms: out, t_ms: s.start_ms, src_ms: s.start_ms, len_ms: s.len(), angle: MASTER }),
+                }
             } else if self.audio < self.angles.len() {
                 for (a, b, ang) in self.cover(self.audio, s.start_ms, s.end_ms) {
                     if self.angles[ang].has_audio {
@@ -816,6 +820,7 @@ mod tests {
         }
         assert_eq!(at, 240_000);
         assert_eq!(plan.out_len, 240_000);
+        assert_eq!(plan.audio.len(), 1, "the song is one unbroken insert, whatever the cuts");
         let b = plan.video.iter().find(|v| v.angle == 1).unwrap();
         assert_eq!((b.t_ms, b.src_ms), (40_000, 10_000));
     }

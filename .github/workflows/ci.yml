@@ -35,3 +35,7 @@ jobs:
       - run: cargo build -p stagehand --locked
       - name: Headless CLI smoke test
         run: ./target/debug/stagehand --help
+      - name: Export smoke test (music project, whole song, song as the only sound)
+        run: |
+          cargo build -p stagehand-cli --locked
+          scripts/ci/export-smoke.sh

@@ -171,6 +171,24 @@ static void set_rate(AVMutableVideoComposition *vc, NSDictionary *plan) {
     }
 }
 
+// AVFoundation renders no frames past the end of the last video track, and empty edits at the end
+// do not count, so a song that runs on after the last take would export with the picture cut short.
+// Fill the tail with a hidden track: a moment of real footage stretched to the end. No instruction
+// shows it, so the frames there are the instruction's black background.
+static void pad_video(AVMutableComposition *comp, CMTime end, AVAssetTrack *filler) {
+    if (!filler) return;
+    CMTime tail = kCMTimeZero;
+    for (AVMutableCompositionTrack *t in [comp tracksWithMediaType:AVMediaTypeVideo]) {
+        if (CMTimeCompare(CMTimeRangeGetEnd(t.timeRange), tail) > 0) tail = CMTimeRangeGetEnd(t.timeRange);
+    }
+    if (CMTimeCompare(end, tail) <= 0) return;
+    CMTime piece = CMTimeMinimum(CMTimeMake(1, 1), filler.timeRange.duration);
+    if (CMTimeCompare(piece, kCMTimeZero) <= 0) return;
+    AVMutableCompositionTrack *ft = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
+    if (![ft insertTimeRange:CMTimeRangeMake(filler.timeRange.start, piece) ofTrack:filler atTime:tail error:nil]) return;
+    [ft scaleTimeRange:CMTimeRangeMake(tail, piece) toDuration:CMTimeSubtract(end, tail)];
+}
+
 // The angle viewer: every camera at once, each fitted into its own cell of a grid, over the song.
 // One instruction spans the whole song; a camera with no footage at a moment leaves its cell black.
 static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, AVMutableVideoComposition **outVC) {
@@ -182,12 +200,14 @@ static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, 
     if (angles.count == 0 || video.count == 0 || RW < 2 || RH < 2 || outLen <= 0) return @"no synced takes to show";
     AVMutableComposition *comp = [AVMutableComposition composition];
     NSMutableArray *layers = [NSMutableArray array];
+    AVAssetTrack *filler = nil;
     double cw = RW / cols, ch = RH / rows, pad = 2.0;
     for (NSDictionary *s in video) {
         int ai = [s[@"angle"] intValue];
         if (ai < 0 || ai >= (int)angles.count) continue;
         AVAssetTrack *src = [[open_asset([angles[ai][@"path"] UTF8String]) tracksWithMediaType:AVMediaTypeVideo] firstObject];
         if (!src) continue;
+        if (!filler) filler = src;
         int col = 0, row = 0;
         for (NSDictionary *c in grid[@"cells"]) {
             if ([c[@"angle"] intValue] == ai) { col = [c[@"col"] intValue]; row = [c[@"row"] intValue]; }
@@ -217,6 +237,7 @@ static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, 
         if (!at) at = [comp addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
         [at insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil];
     }
+    pad_video(comp, ms_time(outLen), filler);
     AVMutableVideoCompositionInstruction *ins = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
     ins.timeRange = CMTimeRangeMake(kCMTimeZero, ms_time(outLen));
     ins.layerInstructions = layers;
@@ -241,12 +262,14 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
     AVMutableComposition *comp = [AVMutableComposition composition];
     NSMutableDictionary<NSNumber *, AVMutableCompositionTrack *> *vtracks = [NSMutableDictionary dictionary];
     NSMutableArray *instructions = [NSMutableArray array];
+    AVAssetTrack *filler = nil;
     for (NSDictionary *s in video) {
         int ai = [s[@"angle"] intValue];
         if (ai < 0 || ai >= (int)angles.count) continue;
         AVURLAsset *asset = open_asset([angles[ai][@"path"] UTF8String]);
         AVAssetTrack *src = [[asset tracksWithMediaType:AVMediaTypeVideo] firstObject];
         if (!src) return [NSString stringWithFormat:@"camera %d cannot be read (moved or deleted?)", ai + 1];
+        if (!filler) filler = src;
         AVMutableCompositionTrack *ct = vtracks[@(ai)];
         if (!ct) { ct = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid]; vtracks[@(ai)] = ct; }
         double out = [s[@"out"] doubleValue], srcMs = [s[@"src"] doubleValue], len = [s[@"len"] doubleValue];
@@ -286,6 +309,7 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
     NSMutableArray *filled = [NSMutableArray array];
     CMTime cursor = kCMTimeZero;
     CMTime end = ms_time([plan[@"outLen"] doubleValue]);
+    pad_video(comp, end, filler);
     for (AVMutableVideoCompositionInstruction *ins in instructions) {
         if (CMTimeCompare(ins.timeRange.start, cursor) > 0) {
             AVMutableVideoCompositionInstruction *black = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
