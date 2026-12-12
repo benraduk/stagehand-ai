@@ -9,3 +9,7 @@ Status: planning. Start with [docs/technical-plan.md](docs/technical-plan.md).
 - [EditAI audit](docs/research/editai-audit.md): what the editor base really does, at a pinned commit
 - [Reuse map](docs/research/reuse-map.md): licences and what we take from each donor repository
 - [Sync spike](spikes/editai-sync/RESULTS.md): EditAI's sync on music takes
+
+## Licence
+
+[Apache-2.0](LICENSE). Includes MIT-licensed code from EditAI; see [NOTICE](NOTICE).

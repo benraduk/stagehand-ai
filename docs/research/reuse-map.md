@@ -28,17 +28,13 @@ README badge was never taken as evidence. "Take" means copy code into Stagehand 
 | whisper.cpp / stable-ts | MIT / MIT | optional lyric alignment on the vocal stem | EditAI already ships whisper.cpp. |
 | egui, wgpu, rustfft, serde | MIT/Apache-2.0 | already in EditAI | |
 | AVFoundation / VideoToolbox | OS | Mac media layer | Not redistributed. |
-| FFmpeg | LGPL or GPL by build | only for the M6 cross-platform media layer, and optional proxy tooling | Ship an LGPL build or none; decide with the licence decision below. |
+| FFmpeg | LGPL or GPL by build | only for the M6 cross-platform media layer, and optional proxy tooling | Ship an LGPL build or none. |
 
-## Licence of Stagehand itself (decision for Ben)
+## Licence of Stagehand itself
 
-The `stagehand-ai` repository was created with **GPL-3.0** (`LICENSE`). Everything we plan to
-take is MIT, which can be included in a GPL project, so nothing is blocked. But GPL-3.0 means any
-distributed fork, including a future paid or closed edition, must publish its source. If open
-source is mainly a marketing angle and a commercial edition is possible later, **MIT or
-Apache-2.0** keeps that option open and matches EditAI. Ben owns all the code so far, so changing it
-now costs nothing; after outside contributions it gets hard. Recommendation: switch to Apache-2.0
-(patent grant) or MIT before the first code lands.
+Decided by Ben on 12 Dec 2026: **Apache-2.0** (replacing the GPL-3.0 the repository was created
+with, before any code landed). Permissive, so a paid or closed edition stays possible, with an
+explicit patent grant. EditAI's MIT code is compatible; its notice is kept in `NOTICE`.
 
 ## Attribution rules for the codebase
 
