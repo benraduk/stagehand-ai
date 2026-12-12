@@ -1,0 +1,540 @@
+//! The timeline: a ruler, the edit (one block per shot, hatched where footage was cut out) and one
+//! lane per camera with a filmstrip and waveform. Drag across a lane to use that camera for a
+//! stretch, drag a shot's edge to trim it, click to move the playhead.
+
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Sense, Stroke, Ui};
+
+use crate::app::{removed_gaps, App};
+use crate::editor::fmt;
+use crate::home::ellipsize;
+use crate::state::Drag;
+use crate::theme::*;
+use editai_core::project::{letter, Seg, MIN_SEG_MS};
+use editai_core::store::WAVE_STEP_MS;
+
+const GUTTER: f32 = 148.0;
+const TOOLBAR: f32 = 40.0;
+const RULER: f32 = 26.0;
+const PROG_H: f32 = 36.0;
+const LANE_H: f32 = 48.0;
+const EDGE_HIT: f32 = 6.0;
+
+/// A tick spacing that keeps labels about 80 px apart.
+fn tick_step(pps: f32) -> f64 {
+    const STEPS: [f64; 15] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
+    STEPS.iter().copied().find(|s| *s * pps as f64 >= 80.0).unwrap_or(3600.0)
+}
+
+impl App {
+    pub fn timeline_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, rect: Rect) {
+        fill(ui, rect, 0, PANEL);
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, LINE));
+
+        let n = self.ed.as_ref().unwrap().project.angles.len();
+        let lane_left = rect.left() + GUTTER;
+        let lane_right = rect.right() - 14.0;
+        let lane_w = (lane_right - lane_left).max(50.0);
+        if !self.ed.as_ref().unwrap().fitted {
+            self.ed.as_mut().unwrap().fit_view(lane_w);
+        }
+
+        self.timeline_toolbar(ctx, ui, Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(rect.width(), TOOLBAR)));
+
+        let top = rect.top() + TOOLBAR + 1.0;
+        let ruler = Rect::from_min_size(pos2(lane_left, top), vec2(lane_w, RULER));
+        let prog = Rect::from_min_size(pos2(lane_left, ruler.bottom() + 4.0), vec2(lane_w, PROG_H));
+        let lane_rects: Vec<Rect> = (0..n).map(|k| Rect::from_min_size(pos2(lane_left, prog.bottom() + 6.0 + k as f32 * (LANE_H + 4.0)), vec2(lane_w, LANE_H))).collect();
+        let all = Rect::from_min_max(pos2(lane_left, top), pos2(lane_right, lane_rects.last().map_or(prog.bottom(), |l| l.bottom())));
+
+        // ── input
+        let resp = ui.interact(Rect::from_min_max(pos2(lane_left, top), pos2(lane_right, rect.bottom())), Id::new("tl_area"), Sense::click_and_drag());
+        self.timeline_input(ctx, &resp, ruler, prog, &lane_rects, lane_left, lane_w);
+
+        // ── draw
+        let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(lane_left - 1.0, top), pos2(lane_right + 1.0, rect.bottom())));
+        let (view_t0, pps) = {
+            let ed = self.ed.as_ref().unwrap();
+            (ed.view_t0, ed.pps)
+        };
+        let x_of = |t: f64| -> f32 { lane_left + ((t - view_t0) / 1000.0 * pps as f64) as f32 };
+        let t_left = view_t0;
+        let t_right = view_t0 + lane_w as f64 / pps as f64 * 1000.0;
+
+        // ruler
+        {
+            let step = tick_step(pps);
+            let mut s = (t_left / 1000.0 / step).floor() * step;
+            while s * 1000.0 <= t_right {
+                let x = x_of(s * 1000.0);
+                if x >= lane_left - 1.0 {
+                    clip.vline(x, ruler.bottom() - 9.0..=ruler.bottom(), Stroke::new(1.0, LINE2));
+                    clip.text(pos2(x + 4.0, ruler.center().y - 2.0), Align2::LEFT_CENTER, fmt(s * 1000.0, step < 1.0), font(10.5), MUTED);
+                }
+                // minor ticks
+                for k in 1..5 {
+                    let xm = x_of((s + step * k as f64 / 5.0) * 1000.0);
+                    if xm >= lane_left && xm <= lane_right {
+                        clip.vline(xm, ruler.bottom() - 4.0..=ruler.bottom(), Stroke::new(1.0, alpha(LINE2, 0.6)));
+                    }
+                }
+                s += step;
+            }
+            clip.hline(ruler.x_range(), ruler.bottom(), Stroke::new(1.0, LINE));
+        }
+
+        // snapshot what we draw
+        let (segs, gaps, sel, spans, names, playhead, dur, waves_present) = {
+            let ed = self.ed.as_ref().unwrap();
+            (
+                ed.project.segs.clone(),
+                removed_gaps(&ed.project),
+                ed.sel,
+                ed.project.angles.iter().map(|a| a.span()).collect::<Vec<_>>(),
+                ed.project.angles.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+                ed.t,
+                ed.duration(),
+                ed.waves.iter().map(|w| w.is_some()).collect::<Vec<_>>(),
+            )
+        };
+        let _ = waves_present;
+        let drag = self.ed.as_ref().unwrap().drag.clone();
+
+        // program lane
+        fill_clip(&clip, prog, 7, alpha(BG, 0.8));
+        for &(a, b) in &gaps {
+            let (xa, xb) = (x_of(a as f64).max(lane_left), x_of(b as f64).min(lane_right));
+            if xb > xa {
+                let r = Rect::from_min_max(pos2(xa, prog.top()), pos2(xb, prog.bottom()));
+                hatch(&clip, r, LINE2);
+                if r.width() > 60.0 {
+                    clip.text(r.center(), Align2::CENTER_CENTER, "removed", font(10.5), MUTED);
+                }
+            }
+        }
+        for (i, s) in segs.iter().enumerate() {
+            let (xa, xb) = (x_of(s.start_ms as f64), x_of(s.end_ms as f64));
+            if xb < lane_left || xa > lane_right {
+                continue;
+            }
+            let r = Rect::from_min_max(pos2(xa.max(lane_left - 2.0), prog.top() + 2.0), pos2(xb.min(lane_right + 2.0), prog.bottom() - 2.0));
+            let col = angle_color(s.angle);
+            let is_sel = sel == Some(i);
+            clip.rect_filled(r, r_(5), alpha(col, if is_sel { 0.95 } else { 0.78 }));
+            if r.width() > 22.0 {
+                let txt = if r.width() > 90.0 { format!("{}  {}", letter(s.angle), names[s.angle]) } else { letter(s.angle) };
+                let shown = ellipsize(ui, &txt, bold(11.5), r.width() - 12.0);
+                clip.text(pos2(r.left() + 7.0, r.center().y), Align2::LEFT_CENTER, shown, bold(11.5), hex(0x1b1a19));
+            }
+            // thin gap between neighbours so cuts are visible
+            clip.vline(r.left(), r.y_range(), Stroke::new(1.0, alpha(BG, 0.9)));
+            if is_sel {
+                clip.rect_stroke(r, r_(5), Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
+                // grab handles
+                for hx in [r.left(), r.right()] {
+                    let h = Rect::from_center_size(pos2(hx, r.center().y), vec2(5.0, 18.0));
+                    clip.rect_filled(h, r_(2), Color32::WHITE);
+                }
+            }
+        }
+
+        // camera lanes
+        for (k, lane) in lane_rects.iter().enumerate() {
+            fill_clip(&clip, *lane, 7, alpha(BG, 0.8));
+            let (fs, fe) = spans[k];
+            let (xa, xb) = (x_of(fs as f64).max(lane_left), x_of(fe as f64).min(lane_right));
+            if xb <= xa {
+                continue;
+            }
+            let foot = Rect::from_min_max(pos2(xa, lane.top() + 2.0), pos2(xb, lane.bottom() - 2.0));
+            clip.rect_filled(foot, r_(5), RAISE);
+            // filmstrip
+            let tile_w = (foot.height() * 16.0 / 9.0).max(40.0);
+            let mut tx = foot.left() - ((foot.left() - x_of(fs as f64)).rem_euclid(tile_w));
+            if tx > foot.left() {
+                tx -= tile_w;
+            }
+            let tile_clip = ui.painter().with_clip_rect(foot);
+            let mut guard = 0;
+            while tx < foot.right() && guard < 80 {
+                let t_mid = view_t0 + ((tx + tile_w / 2.0 - lane_left) as f64 / pps as f64) * 1000.0;
+                let tr = Rect::from_min_size(pos2(tx, foot.top()), vec2(tile_w, foot.height()));
+                if let Some(id) = self.thumb(ctx, k, t_mid.max(0.0) as u64) {
+                    tile_clip.image(id, tr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                tx += tile_w;
+                guard += 1;
+            }
+            // dim what this camera is not showing
+            let mut active: Vec<(f64, f64)> = segs.iter().filter(|s| s.angle == k).map(|s| (s.start_ms as f64, s.end_ms as f64)).collect();
+            active.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mut at = fs as f64;
+            let dim = alpha(hex(0x141312), 0.74);
+            let mut dim_to = |from: f64, to: f64| {
+                if to > from {
+                    let (a, b) = (x_of(from).max(foot.left()), x_of(to).min(foot.right()));
+                    if b > a {
+                        tile_clip.rect_filled(Rect::from_min_max(pos2(a, foot.top()), pos2(b, foot.bottom())), 0.0, dim);
+                    }
+                }
+            };
+            for (a, b) in &active {
+                dim_to(at, *a);
+                at = at.max(*b);
+            }
+            dim_to(at, fe as f64);
+            // waveform (the same room sound in every camera, drawn per camera so a bad mic is easy to spot)
+            if let Some(Some(wave)) = self.ed.as_ref().unwrap().waves.get(k) {
+                let off = self.ed.as_ref().unwrap().project.angles[k].offset_ms;
+                let base = foot.bottom() - 2.0;
+                let maxh = foot.height() * 0.5;
+                let mut x = foot.left();
+                let px_ms = 1000.0 / pps as f64;
+                while x < foot.right() {
+                    let t0 = view_t0 + ((x - lane_left) as f64) * px_ms;
+                    let s0 = ((t0 - off as f64) / WAVE_STEP_MS as f64).floor().max(0.0) as usize;
+                    let s1 = (((t0 + px_ms * 2.0 - off as f64) / WAVE_STEP_MS as f64).ceil().max(0.0) as usize).max(s0 + 1);
+                    if s0 < wave.len() {
+                        let m = wave[s0..s1.min(wave.len())].iter().copied().max().unwrap_or(0) as f32 / 255.0;
+                        let h = (m * m * maxh).max(0.5);
+                        let on = segs.iter().any(|s| s.angle == k && t0 >= s.start_ms as f64 && t0 < s.end_ms as f64);
+                        tile_clip.vline(x, base - h..=base, Stroke::new(1.6, if on { alpha(Color32::WHITE, 0.8) } else { alpha(Color32::WHITE, 0.28) }));
+                    }
+                    x += 2.0;
+                }
+            }
+            // outline the stretches this camera is on air
+            for (a, b) in &active {
+                let (xa, xb) = (x_of(*a).max(foot.left()), x_of(*b).min(foot.right()));
+                if xb > xa {
+                    let r = Rect::from_min_max(pos2(xa, foot.top()), pos2(xb, foot.bottom()));
+                    tile_clip.rect_stroke(r, r_(4), Stroke::new(2.0, angle_color(k)), egui::StrokeKind::Inside);
+                    tile_clip.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 3.0)), 0.0, angle_color(k));
+                }
+            }
+            // a paint in progress
+            if let Some(Drag::Paint { angle, from, to }) = &drag {
+                if *angle == k {
+                    let (a, b) = (from.min(*to), from.max(*to));
+                    let (pa, pb) = (x_of(a.max(fs as f64)), x_of(b.min(fe as f64)));
+                    if pb > pa {
+                        let r = Rect::from_min_max(pos2(pa, foot.top()), pos2(pb, foot.bottom()));
+                        tile_clip.rect_filled(r, r_(4), alpha(angle_color(k), 0.35));
+                        tile_clip.rect_stroke(r, r_(4), Stroke::new(2.0, angle_color(k)), egui::StrokeKind::Inside);
+                    }
+                }
+            }
+        }
+
+        // gutter labels
+        let gx = rect.left() + 14.0;
+        clip_text(ui, rect, pos2(gx, prog.center().y), "Edit", bold(12.0), TEXT);
+        clip_text(ui, rect, pos2(gx, prog.center().y + 13.0), "", font(10.0), MUTED);
+        for (k, lane) in lane_rects.iter().enumerate() {
+            let b = Rect::from_min_size(pos2(gx, lane.center().y - 9.0), vec2(20.0, 18.0));
+            fill(ui, b, 5, angle_color(k));
+            label(ui, b.center(), Align2::CENTER_CENTER, &letter(k), bold(11.5), hex(0x1b1a19));
+            let nm = ellipsize(ui, &names[k], font(12.0), GUTTER - 70.0);
+            label(ui, pos2(gx + 28.0, lane.center().y), Align2::LEFT_CENTER, &nm, font(12.0), LABEL);
+            if k < 9 {
+                let kh = Rect::from_center_size(pos2(rect.left() + GUTTER - 16.0, lane.center().y), vec2(16.0, 16.0));
+                border(ui, kh, 4, LINE2);
+                label(ui, kh.center(), Align2::CENTER_CENTER, &format!("{}", k + 1), font(10.0), MUTED);
+            }
+        }
+
+        // playhead
+        let px = x_of(playhead);
+        if px >= lane_left - 1.0 && px <= lane_right + 1.0 {
+            clip.vline(px, ruler.top() + 6.0..=all.bottom() + 2.0, Stroke::new(1.5, ACCENT));
+            let tri = vec![pos2(px - 6.0, ruler.top() + 2.0), pos2(px + 6.0, ruler.top() + 2.0), pos2(px, ruler.top() + 12.0)];
+            clip.add(egui::Shape::convex_polygon(tri, ACCENT, Stroke::NONE));
+        }
+        // keep the playhead in view while playing
+        if self.player.playing() && self.ed.as_ref().unwrap().follow {
+            let ed = self.ed.as_mut().unwrap();
+            if px > lane_right - 30.0 || px < lane_left {
+                ed.view_t0 = (playhead - lane_w as f64 / ed.pps as f64 * 1000.0 * 0.1).max(0.0);
+            }
+        }
+        let _ = dur;
+        let _ = (Pos2::ZERO, Seg { start_ms: 0, end_ms: MIN_SEG_MS, angle: 0 });
+    }
+
+    fn timeline_toolbar(&mut self, ctx: &egui::Context, ui: &mut Ui, bar: Rect) {
+        ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, LINE));
+        let inner = Rect::from_min_max(bar.min + vec2(12.0, 0.0), bar.max - vec2(14.0, 0.0));
+        let mut row = Row::new(inner, 6.0);
+        let (has_sel, can_split) = {
+            let ed = self.ed.as_ref().unwrap();
+            (ed.sel_seg().is_some(), ed.shot_at_playhead().is_some())
+        };
+        let w = pill_size(ui, "Split  S", true).x + 26.0;
+        let r = row.left(w, 28.0);
+        let resp = ui.interact(r, Id::new("tb_split"), if can_split { Sense::click() } else { Sense::hover() });
+        pill(ui, Id::new("tb_split_p"), r, "", false, true, can_split);
+        label(ui, pos2(r.left() + 31.0, r.center().y), Align2::LEFT_CENTER, "Split  S", font(12.0), if can_split { SOFT } else { MUTED });
+        self.icons.paint(ui, "split", Rect::from_center_size(pos2(r.left() + 17.0, r.center().y), vec2(14.0, 14.0)), if can_split { SOFT } else { MUTED });
+        if resp.clicked() {
+            self.split_here();
+        }
+        let w = pill_size(ui, "Delete  ⌫", true).x + 26.0;
+        let r = row.left(w, 28.0);
+        let resp = ui.interact(r, Id::new("tb_del"), if has_sel { Sense::click() } else { Sense::hover() });
+        pill(ui, Id::new("tb_del_p"), r, "", false, true, has_sel);
+        label(ui, pos2(r.left() + 31.0, r.center().y), Align2::LEFT_CENTER, "Delete  ⌫", font(12.0), if has_sel { SOFT } else { MUTED });
+        self.icons.paint(ui, "trash", Rect::from_center_size(pos2(r.left() + 17.0, r.center().y), vec2(14.0, 14.0)), if has_sel { SOFT } else { MUTED });
+        if resp.clicked() {
+            self.delete_selected();
+        }
+
+        // zoom on the right
+        let fit = row.right(30.0, 28.0);
+        let lane_w = (bar.right() - 14.0 - (bar.left() + GUTTER)).max(50.0);
+        if icon_button(ui, &self.icons, Id::new("tb_fit"), fit, "fit", false, "Fit the whole timeline (⌘0)").clicked() {
+            self.ed.as_mut().unwrap().fit_view(lane_w);
+        }
+        let zin = row.right(30.0, 28.0);
+        if icon_button(ui, &self.icons, Id::new("tb_zin"), zin, "zoom_in", false, "Zoom in (⌘+ or ⌘-scroll)").clicked() {
+            let ed = self.ed.as_mut().unwrap();
+            let t = ed.t;
+            ed.zoom_at(1.5, t, lane_w);
+        }
+        let zout = row.right(30.0, 28.0);
+        if icon_button(ui, &self.icons, Id::new("tb_zout"), zout, "zoom_out", false, "Zoom out (⌘-)").clicked() {
+            let ed = self.ed.as_mut().unwrap();
+            let t = ed.t;
+            ed.zoom_at(1.0 / 1.5, t, lane_w);
+        }
+        // shot info
+        let info = {
+            let ed = self.ed.as_ref().unwrap();
+            match ed.sel_seg() {
+                Some(s) => format!("Shot {} of {} · {} {} · {}–{} ({:.1}s)", ed.sel.unwrap() + 1, ed.project.segs.len(), letter(s.angle), ed.project.angles[s.angle].name, fmt(s.start_ms as f64, true), fmt(s.end_ms as f64, true), s.len() as f64 / 1000.0),
+                None => format!("{} shots", ed.project.segs.len()),
+            }
+        };
+        let avail = (row.right - row.x).max(0.0);
+        let shown = ellipsize(ui, &info, font(12.0), avail - 10.0);
+        label(ui, pos2(row.right - 6.0, bar.center().y), Align2::RIGHT_CENTER, &shown, font(12.0), MUTED);
+        let _ = ctx;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn timeline_input(&mut self, ctx: &egui::Context, resp: &egui::Response, ruler: Rect, prog: Rect, lanes: &[Rect], lane_left: f32, lane_w: f32) {
+        let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+        let (cmd, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt));
+
+        // zoom and pan with the wheel / trackpad
+        if resp.hovered() {
+            let (scroll, pinch) = ctx.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+            let ed = self.ed.as_mut().unwrap();
+            let anchor = pointer.map_or(ed.t, |p| ed.t_of(p.x, lane_left));
+            if pinch != 1.0 {
+                ed.zoom_at(pinch, anchor, lane_w);
+            } else if cmd && scroll.y != 0.0 {
+                ed.zoom_at((scroll.y * 0.01).exp(), anchor, lane_w);
+            } else if scroll.x != 0.0 || scroll.y != 0.0 {
+                let dx = if scroll.x.abs() > 0.0 { scroll.x } else { scroll.y };
+                ed.view_t0 -= dx as f64 / ed.pps as f64 * 1000.0;
+            }
+            ed.clamp_view(lane_w);
+        }
+        let key_zoom = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Equals), i.consume_key(egui::Modifiers::COMMAND, egui::Key::Minus), i.consume_key(egui::Modifiers::COMMAND, egui::Key::Num0)));
+        if key_zoom.0 || key_zoom.1 || key_zoom.2 {
+            let ed = self.ed.as_mut().unwrap();
+            let t = ed.t;
+            if key_zoom.0 {
+                ed.zoom_at(1.5, t, lane_w);
+            }
+            if key_zoom.1 {
+                ed.zoom_at(1.0 / 1.5, t, lane_w);
+            }
+            if key_zoom.2 {
+                ed.fit_view(lane_w);
+            }
+        }
+
+        let Some(p) = pointer else { return };
+        let t_at = |ed: &crate::state::Editor, x: f32| ed.t_of(x, lane_left).clamp(0.0, ed.duration());
+        let lane_of = |y: f32| lanes.iter().position(|l| y >= l.top() - 2.0 && y <= l.bottom() + 2.0);
+
+        // cursor hints
+        if resp.hovered() && self.ed.as_ref().unwrap().drag.is_none() {
+            let ed = self.ed.as_ref().unwrap();
+            if p.y >= prog.top() && p.y <= prog.bottom() && edge_at(ed, p.x, lane_left).is_some() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            } else if lane_of(p.y).is_some() {
+                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+        }
+
+        if resp.drag_started() {
+            let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(p);
+            let ed = self.ed.as_mut().unwrap();
+            if origin.y <= ruler.bottom() + 2.0 {
+                ed.drag = Some(Drag::Scrub);
+            } else if origin.y >= prog.top() && origin.y <= prog.bottom() {
+                if let Some((i, start)) = edge_at(ed, origin.x, lane_left) {
+                    ed.sel = Some(i);
+                    ed.begin_gesture();
+                    ed.drag = Some(Drag::Edge { i, start });
+                } else {
+                    ed.drag = Some(Drag::Pan);
+                }
+            } else if let Some(k) = lane_of(origin.y) {
+                let t = t_at(ed, origin.x);
+                ed.drag = Some(Drag::Paint { angle: k, from: t, to: t });
+            } else {
+                ed.drag = Some(Drag::Pan);
+            }
+        }
+
+        if resp.dragged() {
+            let drag = self.ed.as_ref().unwrap().drag.clone();
+            match drag {
+                Some(Drag::Scrub) => {
+                    let t = t_at(self.ed.as_ref().unwrap(), p.x);
+                    let ed = self.ed.as_mut().unwrap();
+                    self.player.seek(ed, t);
+                }
+                Some(Drag::Edge { i, start }) => {
+                    let ed = self.ed.as_mut().unwrap();
+                    let mut t = ed.t_of(p.x, lane_left).max(0.0);
+                    if !alt {
+                        t = snap(ed, t, i, lane_left);
+                    }
+                    let t = t as u64;
+                    ed.live(|pr| if start { pr.move_start(i, t) } else { pr.move_end(i, t) });
+                }
+                Some(Drag::Paint { angle, from, .. }) => {
+                    let ed = self.ed.as_mut().unwrap();
+                    let mut t = ed.t_of(p.x, lane_left).clamp(0.0, ed.duration());
+                    if !alt {
+                        t = snap(ed, t, usize::MAX, lane_left);
+                    }
+                    ed.drag = Some(Drag::Paint { angle, from, to: t });
+                }
+                Some(Drag::Pan) => {
+                    let dx = ctx.input(|i| i.pointer.delta().x);
+                    let ed = self.ed.as_mut().unwrap();
+                    ed.view_t0 -= dx as f64 / ed.pps as f64 * 1000.0;
+                    ed.clamp_view(lane_w);
+                }
+                None => {}
+            }
+            // drag near the edge scrolls
+            if matches!(self.ed.as_ref().unwrap().drag, Some(Drag::Paint { .. }) | Some(Drag::Edge { .. })) {
+                let ed = self.ed.as_mut().unwrap();
+                if p.x > lane_left + lane_w - 24.0 {
+                    ed.view_t0 += 600.0 / ed.pps as f64 * 4.0;
+                } else if p.x < lane_left + 24.0 {
+                    ed.view_t0 -= 600.0 / ed.pps as f64 * 4.0;
+                }
+                ed.clamp_view(lane_w);
+                ctx.request_repaint();
+            }
+        }
+
+        if resp.drag_stopped() {
+            let drag = self.ed.as_mut().unwrap().drag.take();
+            match drag {
+                Some(Drag::Edge { .. }) => self.ed.as_mut().unwrap().end_gesture(),
+                Some(Drag::Paint { angle, from, to }) => {
+                    let ed = self.ed.as_mut().unwrap();
+                    let (a, b) = (from.min(to), from.max(to));
+                    let (fs, fe) = ed.project.angles[angle].span();
+                    let (a, b) = ((a as u64).max(fs), (b as u64).min(fe));
+                    if b > a + 150 {
+                        ed.commit(|pr| pr.assign(a, b, angle));
+                        ed.sel = ed.project.seg_at(a);
+                    } else {
+                        let ed = self.ed.as_mut().unwrap();
+                        self.player.seek(ed, from);
+                    }
+                }
+                _ => {}
+            }
+        } else if resp.clicked() {
+            let ed = self.ed.as_mut().unwrap();
+            let t = t_at(ed, p.x);
+            if p.y >= prog.top() && p.y <= prog.bottom() {
+                ed.sel = ed.project.seg_at(t as u64);
+            } else if lane_of(p.y).is_some() {
+                if let Some(i) = ed.project.seg_at(t as u64) {
+                    ed.sel = Some(i);
+                }
+            }
+            self.player.seek(ed, t);
+        }
+    }
+}
+
+/// Which shot edge is under `x`, if any: `(shot index, is its left edge)`.
+fn edge_at(ed: &crate::state::Editor, x: f32, lane_left: f32) -> Option<(usize, bool)> {
+    let segs = &ed.project.segs;
+    let mut best: Option<(f32, usize, bool)> = None;
+    for (i, s) in segs.iter().enumerate() {
+        let contiguous_prev = i > 0 && segs[i - 1].end_ms == s.start_ms;
+        let d_end = (ed.x_of(s.end_ms as f64, lane_left) - x).abs();
+        if d_end <= EDGE_HIT && best.map_or(true, |b| d_end < b.0) {
+            best = Some((d_end, i, false));
+        }
+        if !contiguous_prev {
+            let d_start = (ed.x_of(s.start_ms as f64, lane_left) - x).abs();
+            if d_start <= EDGE_HIT && best.map_or(true, |b| d_start < b.0) {
+                best = Some((d_start, i, true));
+            }
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+/// Snap `t` to the playhead, sentence starts and other shot edges when within 8 px.
+fn snap(ed: &crate::state::Editor, t: f64, skip_seg: usize, lane_left: f32) -> f64 {
+    let tol = 8.0 / ed.pps as f64 * 1000.0;
+    let _ = lane_left;
+    let mut best = (tol, t);
+    let mut consider = |c: f64| {
+        let d = (c - t).abs();
+        if d < best.0 {
+            best = (d, c);
+        }
+    };
+    consider(ed.t);
+    for s in &ed.sents {
+        consider(s.t0 as f64);
+    }
+    for (i, s) in ed.project.segs.iter().enumerate() {
+        if i != skip_seg {
+            consider(s.start_ms as f64);
+            consider(s.end_ms as f64);
+        }
+    }
+    best.1
+}
+
+fn r_(n: u8) -> egui::CornerRadius {
+    egui::CornerRadius::same(n)
+}
+
+fn fill_clip(p: &egui::Painter, rect: Rect, rad: u8, color: Color32) {
+    p.rect_filled(rect, r_(rad), color);
+}
+
+fn clip_text(ui: &Ui, _rect: Rect, pos: Pos2, text: &str, f: egui::FontId, color: Color32) {
+    if !text.is_empty() {
+        ui.painter().text(pos, Align2::LEFT_CENTER, text, f, color);
+    }
+}
+
+/// Diagonal stripes for a removed stretch.
+fn hatch(p: &egui::Painter, r: Rect, color: Color32) {
+    let p = p.with_clip_rect(r);
+    p.rect_filled(r, 0.0, alpha(hex(0x141312), 0.9));
+    let h = r.height();
+    let mut x = r.left() - h;
+    while x < r.right() {
+        p.line_segment([pos2(x, r.bottom()), pos2(x + h, r.top())], Stroke::new(1.0, alpha(color, 0.7)));
+        x += 8.0;
+    }
+}
