@@ -16,13 +16,14 @@ into an edited multicam music video:
 4. Let an AI director plan the cut from a brief, the song and what each angle shows. The plan is
    a validated edit decision list (EDL), never free-form commands.
 5. Edit by hand in a real multicam timeline (EditAI's), with the master playing continuously.
-6. Render from originals; optional FCPXML handoff to Final Cut.
+6. Render from originals inside the app; FCPXML and other formats later.
 
-AI access, in order: **phase 1** a local MCP server for Claude Desktop/Code or ChatGPT;
-**phase 2** bring-your-own API keys inside the app.
+AI access, in order: first a local MCP server for Claude Desktop/Code or ChatGPT; later
+bring-your-own API keys inside the app.
 
-**Proof first:** everything in phase 1 is drivable from a CLI and MCP with no UI, so an agent can do
-the whole job headlessly before we touch the editor.
+**In the app first** (Ben, 12 Dec 2026): every phase ships as a working feature of the Mac app, and
+its operations are also available over MCP and the CLI so an agent can drive them. The six phases
+are in section 10.
 
 Non-goals for the MVP: generative footage, NLE feature parity, cloud upload or rendering,
 collaboration, colour grading, a Windows launch.
@@ -230,20 +231,23 @@ network, no deletes; lyrics, file names and notes are treated as data, not instr
   his own edit. This doubles as our best review tool before the app exists.
 - **Headless preview** for agents: FFmpeg (user-installed, not bundled) at 540p from the EDL.
 
-## 10. Milestones
+## 10. Roadmap
 
-Estimates are ranges for one developer working with Claude, and assume Ben can run things on his
-Mac when a milestone needs it.
+Set by Ben on 12 Dec 2026. Everything must be doable **in the app** first; export to Final Cut and
+other formats is wanted but comes later. Each phase also exposes its operations over MCP (and the
+CLI) so an agent can drive it. The milestone table this replaces (M1 to M6) is in git history;
+sections 5 to 8 above still describe the music analysis, footage understanding, EDL and agent tools,
+which now arrive alongside the phases below rather than as separate milestones.
 
-| # | Milestone | Exit criteria | Estimate |
+| Phase | Goal | Notes | Exit criteria |
 | --- | --- | --- | --- |
-| M0 | This plan; decisions on licence and test material | Ben agrees the plan; licence chosen; old FCP project located | this PR |
-| M1 | **Sync proof (CLI)** — import EditAI, master asset, symphonia decode, sync v2, `stagehand sync` + report, FCPXML ground-truth compare, CI on Linux + macOS | On Ben's old project: every confident take within 1 frame of Final Cut's offsets at start, middle and end; ambiguous takes flagged, none silently misplaced | 4–7 days |
-| M2 | **Song + baseline cut + output** — analysis sidecar, EDL + validator, baseline cutter, FCPXML export, MP4 via EditAI export on Mac | FCPXML opens in Final Cut as a synced multicam with the master; baseline cut plays in sync; MP4 matches | 5–8 days |
-| M3 | **Agent director** — MCP tools above, frames and metrics, propose/revise/lock, preview render, director prompt | Claude produces a full edit from a brief and revises a section on request without breaking locks; blind comparison vs baseline, Ben's own edit and a JamCut trial | 5–8 days |
-| M4 | **Mac MVP app** — music mode in EditAI's UI: master lane, beat/section ruler, sync review with ambiguity picker, angle labels, locks, no ripple, export options | Ben cuts a full song in the app faster than in Final Cut, with no sync slips | 3–5 weeks |
-| M5 | **Phase 2 AI + packaging** — in-app chat with BYO keys (Anthropic, OpenAI), bundled sidecar, signing and notarisation, privacy controls, crash recovery | Signed DMG a non-developer can install and use end to end | 3–5 weeks |
-| M6 | **Cross-platform** — spike first: implement the 13-function media ABI on FFmpeg or Media Foundation, pick by preview performance | Go/no-go after a 1-week spike; port estimate after that | spike 1 week |
+| 1 | **Load multicam takes plus the master audio, and sync** | Section 4. EditAI imported and renamed (PR #3, macOS build green in CI). | Every confident take within 1 frame of Final Cut's offsets on Ben's old project; ambiguous takes flagged, never silently placed; the app opens master + takes and plays all angles against the continuous master. |
+| 2 | **Basic cuts between angles, rendered to one video** | Final Cut multicam style: angle viewer grid, cut/switch with click or 1 to 9, blade, move cuts. Music mode: no ripple deletes, frame-snapped cuts, rational fps. Master is the only audio. Song analysis and a baseline/AI first cut arrive here over MCP. | Ben cuts a full song in the app and exports it in sync. |
+| 3 | **The multicam edit as one parent clip on a timeline** | Two-level model, like a Final Cut multicam clip: project timeline holds the multicam clip; opening it shows the angle editor (angles, master, sync). Foundation for phases 4 to 6. | Cuts can be edited inside the clip and the clip trimmed/positioned on the project timeline without losing sync. |
+| 4 | **Transitions between cuts** | Template set modelled on ffmpeg's `xfade` transitions (fade, dip to colour, wipes, slides, zooms), rendered natively in a custom AVFoundation compositor (Core Image / Metal) so preview matches export; the same definitions map to ffmpeg `xfade` for the later cross-platform renderer. | Transitions preview in real time and export; master audio and cut sync are unchanged. |
+| 5 | **Overlays: text and animations** | In the style of [HyperFrames](https://github.com/heygen-com/hyperframes) (Apache-2.0: HTML/CSS/JS rendered to deterministic video, Node 22+). Spike first: alpha output, render speed, live preview, bundling Node in a Mac app. | Text and animated overlays composite over the multicam clip in preview and export. |
+| 6 | **B-roll without breaking camera sync** | Connected clips above the multicam clip (Final Cut style): picture only, never trims, moves or ripples the cameras or the master. | B-roll can be added, moved and trimmed with zero change to the cut beneath it. |
+| Later | In-app AI with your own API keys; signed and notarised app; FCPXML and other exports; cross-platform media layer | | |
 
 ## 11. Risks
 
