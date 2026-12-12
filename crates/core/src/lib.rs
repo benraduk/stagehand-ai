@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod autocut;
+pub mod beats;
 pub mod master_project;
 pub mod master_sync;
 pub mod mcp;

@@ -80,6 +80,22 @@ impl App {
                 s += step;
             }
             clip.hline(ruler.x_range(), ruler.bottom(), Stroke::new(1.0, LINE));
+            // music projects: bar lines, numbered, when there is room
+            if let Some(b) = &self.ed.as_ref().unwrap().beats {
+                let bar_px = b.downbeats_ms.windows(2).next().map_or(0.0, |w| (w[1] - w[0]) as f32 / 1000.0 * pps);
+                if bar_px >= 6.0 {
+                    for (k, &d) in b.downbeats_ms.iter().enumerate() {
+                        let x = x_of(d as f64);
+                        if x < lane_left || x > lane_right {
+                            continue;
+                        }
+                        clip.vline(x, ruler.top() + 2.0..=ruler.top() + 8.0, Stroke::new(1.5, alpha(ACCENT2, 0.8)));
+                        if bar_px >= 26.0 && k % if bar_px >= 40.0 { 1 } else { 4 } == 0 {
+                            clip.text(pos2(x + 3.0, ruler.top() + 5.0), Align2::LEFT_CENTER, format!("{}", k + 1), font(9.0), alpha(ACCENT2, 0.9));
+                        }
+                    }
+                }
+            }
         }
 
         // snapshot what we draw

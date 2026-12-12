@@ -1,0 +1,307 @@
+//! Song tempo, beats and bar lines from the master track, portable and dependency-light.
+//!
+//! Onset strength is log spectral flux at 100 frames/s; tempo is the autocorrelation peak of
+//! that envelope (60–200 BPM, gently preferring ~120); beats are tracked with dynamic
+//! programming (Ellis 2007); bar lines assume 4/4 and pick the beat phase where the low end hits
+//! hardest. A learned tracker (beat_this, MIT) can replace this later behind the same output.
+
+use rustfft::{num_complex::Complex, FftPlanner};
+use serde::{Deserialize, Serialize};
+
+use crate::audio::SYNC_RATE;
+use crate::project::Project;
+
+/// Onset envelope frames per second.
+const FPS: f64 = 100.0;
+const HOP: usize = (SYNC_RATE as usize) / 100;
+const WIN: usize = 1024;
+/// Spectral flux jumps as an attack enters the analysis window, which starts `WIN` samples
+/// before the attack reaches the window's end: report the attack itself (measured on drum hits).
+const LATENCY_MS: f64 = 50.0;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Beats {
+    pub bpm: f64,
+    /// Every beat, ms into the song.
+    pub beats_ms: Vec<u64>,
+    /// The first beat of each bar (4/4 assumed).
+    pub downbeats_ms: Vec<u64>,
+    /// How clearly the song has a steady pulse, 0..1 (low: rubato, ambient, speech).
+    pub confidence: f32,
+}
+
+impl Beats {
+    /// The beat nearest `t_ms`.
+    pub fn nearest_beat(&self, t_ms: u64) -> Option<u64> {
+        self.beats_ms.iter().copied().min_by_key(|&b| b.abs_diff(t_ms))
+    }
+}
+
+/// Onset strength envelopes: (full band, low band under ~200 Hz), one value per 10 ms.
+fn onset_envelopes(pcm: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    if pcm.len() < WIN {
+        return (Vec::new(), Vec::new());
+    }
+    let frames = (pcm.len() - WIN) / HOP + 1;
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(WIN);
+    let window: Vec<f32> = (0..WIN).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / WIN as f32).cos()).collect();
+    let bins = WIN / 2;
+    let low_bins = ((200.0 * WIN as f64 / SYNC_RATE as f64).ceil() as usize).max(2);
+    let mut prev = vec![0.0f32; bins];
+    let mut buf = vec![Complex::new(0.0f32, 0.0); WIN];
+    let (mut full, mut low) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
+    for f in 0..frames {
+        let s = &pcm[f * HOP..f * HOP + WIN];
+        for i in 0..WIN {
+            buf[i] = Complex::new(s[i] * window[i], 0.0);
+        }
+        fft.process(&mut buf);
+        let (mut fl, mut lo) = (0.0f32, 0.0f32);
+        for k in 1..bins {
+            let m = (1.0 + 1000.0 * buf[k].norm()).ln();
+            let d = (m - prev[k]).max(0.0);
+            fl += d;
+            if k < low_bins {
+                lo += d;
+            }
+            prev[k] = m;
+        }
+        full.push(fl);
+        low.push(lo);
+    }
+    // remove the slowly moving level so only attacks remain
+    let detrend = |x: &[f32]| -> Vec<f32> {
+        let w = 50usize;
+        let mut out = Vec::with_capacity(x.len());
+        let mut acc = 0.0f64;
+        for i in 0..x.len() {
+            acc += x[i] as f64;
+            if i >= w {
+                acc -= x[i - w] as f64;
+            }
+            let mean = acc / (w.min(i + 1)) as f64;
+            out.push((x[i] as f64 - mean).max(0.0) as f32);
+        }
+        let sd = (out.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / out.len().max(1) as f64).sqrt().max(1e-9);
+        out.iter().map(|v| (*v as f64 / sd) as f32).collect()
+    };
+    (detrend(&full), detrend(&low))
+}
+
+/// Beat period in envelope frames, and how strong the pulse is (0..1).
+fn tempo(env: &[f32]) -> (f64, f32) {
+    let (lo, hi) = ((FPS * 60.0 / 200.0) as usize, (FPS * 60.0 / 60.0) as usize);
+    if env.len() < hi * 4 {
+        return (FPS * 60.0 / 120.0, 0.0);
+    }
+    let ac = |lag: usize| -> f64 { env.iter().zip(&env[lag..]).map(|(a, b)| (*a as f64) * (*b as f64)).sum::<f64>() / (env.len() - lag) as f64 };
+    let zero = ac(0).max(1e-9);
+    let raw: Vec<f64> = (0..=hi + 1).map(|l| if l < lo.saturating_sub(1) { 0.0 } else { ac(l) }).collect();
+    // prefer the common tempo range a little (log-Gaussian around 120 BPM, wide)
+    let weight = |lag: f64| (-0.5 * ((60.0 * FPS / lag / 120.0).log2() / 1.0).powi(2)).exp();
+    let mut best = lo;
+    for l in lo..=hi {
+        if raw[l] * weight(l as f64) > raw[best] * weight(best as f64) {
+            best = l;
+        }
+    }
+    // parabolic refinement of the peak
+    let (a, b, c) = (raw[best - 1], raw[best], raw[best + 1]);
+    let den = a - 2.0 * b + c;
+    let off = if den.abs() > 1e-12 { (0.5 * (a - c) / den).clamp(-0.5, 0.5) } else { 0.0 };
+    ((best as f64 + off), (raw[best] / zero).clamp(0.0, 1.0) as f32)
+}
+
+/// Dynamic-programming beat tracker: frames of each beat.
+fn track(env: &[f32], period: f64) -> Vec<usize> {
+    let n = env.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let tightness = 100.0;
+    let mut score = vec![0.0f64; n];
+    let mut back = vec![usize::MAX; n];
+    let (pmin, pmax) = ((period / 2.0).round() as usize, (period * 2.0).round() as usize);
+    for t in 0..n {
+        let mut best = 0.0f64;
+        let mut arg = usize::MAX;
+        if t >= pmin {
+            for prev in t.saturating_sub(pmax)..=t - pmin {
+                let d = ((t - prev) as f64 / period).ln();
+                let s = score[prev] - tightness * d * d;
+                if arg == usize::MAX || s > best {
+                    best = s;
+                    arg = prev;
+                }
+            }
+        }
+        score[t] = env[t] as f64 + if arg == usize::MAX { 0.0 } else { best };
+        back[t] = arg;
+    }
+    // start from the best-scoring frame within the last period
+    let tail = n.saturating_sub(period.ceil() as usize);
+    let mut t = (tail..n).max_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap_or(n - 1);
+    let mut beats = vec![t];
+    while back[t] != usize::MAX {
+        t = back[t];
+        beats.push(t);
+    }
+    beats.reverse();
+    beats
+}
+
+/// Analyse a song: mono samples at [`SYNC_RATE`].
+pub fn analyse(pcm: &[f32]) -> Beats {
+    let (env, low) = onset_envelopes(pcm);
+    if env.is_empty() {
+        return Beats::default();
+    }
+    let (period, confidence) = tempo(&env);
+    let frames = track(&env, period);
+    // bar lines: the beat phase (of 4) where the low end hits hardest
+    let phase = (0..4)
+        .max_by(|&a, &b| {
+            let s = |p: usize| frames.iter().skip(p).step_by(4).map(|&f| low.get(f).copied().unwrap_or(0.0) as f64).sum::<f64>() / frames.iter().skip(p).step_by(4).count().max(1) as f64;
+            s(a).total_cmp(&s(b))
+        })
+        .unwrap_or(0);
+    let ms = |f: usize| (f as f64 * 1000.0 / FPS + LATENCY_MS).round() as u64;
+    let beats_ms: Vec<u64> = frames.iter().map(|&f| ms(f)).collect();
+    let downbeats_ms = beats_ms.iter().skip(phase).step_by(4).copied().collect();
+    Beats { bpm: 60.0 * FPS / period, beats_ms, downbeats_ms, confidence }
+}
+
+/// A baseline first cut for a music project: a cut on every `bars`-th bar line, each section shown
+/// by a placed take that covers it, never the same take twice in a row when another fits.
+/// Returns switch points (ms, take) for [`Project::from_switches`].
+pub fn first_cut(p: &Project, beats: &Beats, bars: usize) -> Vec<(u64, usize)> {
+    let len = p.timeline_len();
+    let usable: Vec<usize> = (0..p.angles.len()).filter(|&i| p.usable(i)).collect();
+    if usable.is_empty() || len == 0 {
+        return Vec::new();
+    }
+    let mut cuts: Vec<u64> = vec![0];
+    cuts.extend(beats.downbeats_ms.iter().copied().filter(|&d| d < len).step_by(bars.max(1)).filter(|&d| d > 0));
+    cuts.dedup();
+    let mut out: Vec<(u64, usize)> = Vec::new();
+    let mut used = vec![0usize; p.angles.len()];
+    for (k, &a) in cuts.iter().enumerate() {
+        let b = cuts.get(k + 1).copied().unwrap_or(len);
+        let covered = |i: usize| -> u64 {
+            let (s, e) = p.angles[i].span();
+            e.min(b).saturating_sub(s.max(a))
+        };
+        let prev = out.last().map(|x| x.1);
+        // most of the section covered first, then the take used least, then not the last one
+        let pick = usable
+            .iter()
+            .copied()
+            .filter(|&i| covered(i) > 0)
+            .max_by_key(|&i| (covered(i) * 10 / (b - a).max(1), Some(i) != prev, std::cmp::Reverse(used[i]), std::cmp::Reverse(i)));
+        if let Some(i) = pick {
+            used[i] += 1;
+            if prev != Some(i) {
+                out.push((a, i));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A drum pattern at `bpm`: a kick on every bar start, a snare-like hit on other beats, noise.
+    fn song(bpm: f64, secs: f64, start_ms: f64) -> (Vec<f32>, Vec<f64>) {
+        let sr = SYNC_RATE as f64;
+        let n = (secs * sr) as usize;
+        let mut x = vec![0.0f32; n];
+        let mut seed = 99u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f32 / (1u64 << 31) as f32) - 0.5
+        };
+        for v in x.iter_mut() {
+            *v = 0.02 * rnd();
+        }
+        let period = 60.0 / bpm;
+        let mut beats = Vec::new();
+        let mut k = 0;
+        loop {
+            let t = start_ms / 1000.0 + k as f64 * period;
+            if t >= secs - 0.3 {
+                break;
+            }
+            beats.push(t * 1000.0);
+            let i0 = (t * sr) as usize;
+            let kick = k % 4 == 0;
+            for j in 0..(0.12 * sr) as usize {
+                if i0 + j >= n {
+                    break;
+                }
+                let tt = j as f64 / sr;
+                let env = (-tt * 30.0).exp() as f32;
+                x[i0 + j] += if kick { 0.9 * env * (2.0 * std::f64::consts::PI * 60.0 * tt).sin() as f32 } else { 0.35 * env * rnd() * 2.0 };
+            }
+            k += 1;
+        }
+        (x, beats)
+    }
+
+    fn check(bpm: f64, start_ms: f64) {
+        let (x, truth) = song(bpm, 40.0, start_ms);
+        let b = analyse(&x);
+        assert!((b.bpm - bpm).abs() < 1.5, "tempo {} vs {bpm}", b.bpm);
+        // most true beats have a detected beat within 30 ms
+        let hit = truth.iter().filter(|&&t| b.beats_ms.iter().any(|&d| (d as f64 - t).abs() <= 30.0)).count();
+        assert!(hit as f64 >= truth.len() as f64 * 0.9, "{hit}/{} beats found at {bpm} BPM", truth.len());
+        // bar lines on the kicks
+        let kicks: Vec<f64> = truth.iter().step_by(4).copied().collect();
+        let on = b.downbeats_ms.iter().filter(|&&d| kicks.iter().any(|&k| (d as f64 - k).abs() <= 30.0)).count();
+        assert!(on as f64 >= b.downbeats_ms.len() as f64 * 0.8, "{on}/{} bar lines on kicks", b.downbeats_ms.len());
+        assert!(b.confidence > 0.1, "{}", b.confidence);
+    }
+
+    #[test]
+    fn finds_tempo_beats_and_bars_at_120() {
+        check(120.0, 500.0);
+    }
+
+    #[test]
+    fn finds_tempo_beats_and_bars_at_87() {
+        check(87.0, 1230.0);
+    }
+
+    #[test]
+    fn finds_tempo_beats_and_bars_at_142() {
+        check(142.0, 260.0);
+    }
+
+    #[test]
+    fn first_cut_changes_take_on_bar_lines() {
+        use crate::project::{Angle, Master, SyncStatus};
+        let mut p = Project { master: Some(Master { path: "s.wav".into(), duration_ms: 32_000, ..Default::default() }), ..Default::default() };
+        for (off, dur, st) in [(0, 32_000, SyncStatus::Confident), (0, 32_000, SyncStatus::Confident), (16_000, 16_000, SyncStatus::Confident), (0, 32_000, SyncStatus::Ambiguous)] {
+            p.angles.push(Angle { offset_ms: off, duration_ms: dur, sync_status: st, has_audio: true, ..Default::default() });
+        }
+        // 120 BPM: a bar every 2 s
+        let beats = Beats { bpm: 120.0, beats_ms: (0..64).map(|k| k * 500).collect(), downbeats_ms: (0..16).map(|k| k * 2000).collect(), confidence: 0.5 };
+        let sw = first_cut(&p, &beats, 2);
+        assert_eq!(sw.first().map(|s| s.0), Some(0));
+        assert!(sw.iter().all(|s| s.0 % 4000 == 0), "cuts on every second bar: {sw:?}");
+        assert!(sw.windows(2).all(|w| w[0].1 != w[1].1), "no repeats: {sw:?}");
+        assert!(sw.iter().all(|s| s.1 != 3), "never the unplaced take");
+        assert!(sw.iter().all(|s| s.1 != 2 || s.0 >= 16_000), "only where the take has footage");
+        assert!(sw.iter().any(|s| s.1 == 2), "the late take gets used");
+        p.reset_edit(0);
+        p.from_switches(&sw, &[]);
+        assert_eq!(p.out_len(), 32_000);
+    }
+
+    #[test]
+    fn silence_gives_no_confident_pulse() {
+        let b = analyse(&vec![0.0; SYNC_RATE as usize * 10]);
+        assert!(b.confidence < 0.05, "{b:?}");
+    }
+}

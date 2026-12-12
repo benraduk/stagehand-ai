@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::{self, SYNC_RATE};
+use crate::beats;
 use crate::master_sync::{self, MasterMatch};
 use crate::probe::VideoInfo;
 use crate::project::{letter, new_id, now_ms, Angle, Master, Project, SyncCandidate, SyncStatus};
@@ -42,6 +43,15 @@ pub struct SyncReport {
     pub master_ms: u64,
     pub synced_at_ms: u64,
     pub takes: Vec<TakeReport>,
+}
+
+/// The song's tempo, beats and bar lines, written on every sync.
+pub fn beats_file(dir: &Path) -> PathBuf {
+    dir.join("beats.json")
+}
+
+pub fn load_beats(dir: &Path) -> Option<beats::Beats> {
+    std::fs::read(beats_file(dir)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
 pub fn report_file(dir: &Path) -> PathBuf {
@@ -111,6 +121,8 @@ pub fn sync(dir: &Path, p: &mut Project, decode: &(dyn Fn(&Path) -> Result<Vec<f
     let master = p.master.clone().ok_or("this project has no master track")?;
     let mpcm = decode(Path::new(&master.path))?;
     let mprep = prepare_secs(&mpcm, master_sync::MAX_SECS);
+    // tempo, beats and bar lines for cutting on the music
+    store::write_json(&beats_file(dir), &beats::analyse(&mpcm))?;
     drop(mpcm);
 
     // decode and match the takes in parallel; each thread holds one take's audio
@@ -392,6 +404,7 @@ mod tests {
             assert!((a.drift_ppm - b.drift_ppm).abs() < 1e-9);
         }
         assert_eq!(as_json(&saved)["master"], as_json(&rep)["master"]);
+        assert!(load_beats(&pdir).is_some(), "beats.json written on sync");
         assert_eq!(clock(-1500), "-0:01.500");
         assert_eq!(clock(123_250), "2:03.250");
         let t = report_table(&rep);
