@@ -66,7 +66,7 @@ impl App {
                 Modal::Connect { result, mcp_path, mcp_exists } => {
                     label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, "Let Claude edit your video", bold(17.0), TEXT);
                     y += 30.0;
-                    for l in wrap_lines(ui, "EditAI ships a local MCP server. Claude starts it on your Mac when it needs it, so there is nothing to deploy or sign in to. Claude reads the transcript, looks at stills of each camera and writes an edit back here, which you can undo and keep changing by hand.", font(13.0), iw, 5) {
+                    for l in wrap_lines(ui, "Stagehand ships a local MCP server. Claude starts it on your Mac when it needs it, so there is nothing to deploy or sign in to. Claude reads the transcript, looks at stills of each camera and writes an edit back here, which you can undo and keep changing by hand.", font(13.0), iw, 5) {
                         label(ui, pos2(x, y + 9.0), Align2::LEFT_CENTER, &l, font(13.0), hex(0xc4c1b6));
                         y += 20.0;
                     }
@@ -92,12 +92,12 @@ impl App {
                     y += 22.0;
                     label(ui, pos2(x, y + 7.0), Align2::LEFT_CENTER, "Claude Code", bold(13.0), TEXT);
                     y += 22.0;
-                    let cmd = format!("claude mcp add editai -- \"{mcp_path}\"");
+                    let cmd = format!("claude mcp add stagehand -- \"{mcp_path}\"");
                     y = code_row(ui, x, y, iw, &cmd, "copy1", &mut action);
                     y += 14.0;
                     label(ui, pos2(x, y + 7.0), Align2::LEFT_CENTER, "Then ask", bold(13.0), TEXT);
                     y += 26.0;
-                    for (i, t) in ["Keep this project open in EditAI.", "In Claude, say: “Edit my open EditAI project: cut to whoever is speaking.”", "The cuts appear in the timeline as Claude saves them. Undo, adjust by hand, export."].iter().enumerate() {
+                    for (i, t) in ["Keep this project open in Stagehand.", "In Claude, say: “Edit my open Stagehand project: cut to whoever is speaking.”", "The cuts appear in the timeline as Claude saves them. Undo, adjust by hand, export."].iter().enumerate() {
                         let c = pos2(x + 11.0, y + 11.0);
                         ui.painter().circle_filled(c, 11.0, ACCENT);
                         label(ui, c, Align2::CENTER_CENTER, &format!("{}", i + 1), bold(12.0), Color32::WHITE);
@@ -107,7 +107,7 @@ impl App {
                         }
                         y += 22.0 + (lines.len() as f32 - 1.0) * 19.0 + 10.0;
                     }
-                    y = code_row(ui, x, y + 2.0, iw, "Edit my open EditAI project: cut between cameras to whoever is speaking, use the wide for transitions, and remove dead air.", "copy2", &mut action);
+                    y = code_row(ui, x, y + 2.0, iw, "Edit my open Stagehand project: cut between cameras to whoever is speaking, use the wide for transitions, and remove dead air.", "copy2", &mut action);
                     let _ = y;
                     let b = Rect::from_min_size(pos2(rect.right() - 24.0 - 72.0, rect.bottom() - 24.0 - 34.0), vec2(72.0, 34.0));
                     if ghost_button(ui, "connect_done", b, "Done") {
@@ -191,7 +191,7 @@ impl App {
                 }
                 ModalAction::Delete(dir) => {
                     let p = std::path::Path::new(&dir);
-                    if matches!(p.extension().and_then(|s| s.to_str()), Some("editai")) && editai_core::store::project_file(p).exists() {
+                    if matches!(p.extension().and_then(|s| s.to_str()), Some("stagehand")) && stagehand_core::store::project_file(p).exists() {
                         let _ = std::fs::remove_dir_all(p);
                     }
                     self.modal = Modal::None;
@@ -261,7 +261,7 @@ fn wrap_chars(ui: &egui::Ui, text: &str, f: egui::FontId, max_w: f32) -> Vec<Str
     lines
 }
 
-/// Add EditAI to Claude Desktop's MCP config (merging, never replacing other servers).
+/// Add Stagehand to Claude Desktop's MCP config (merging, never replacing other servers).
 fn connect_claude_desktop() -> Result<String, String> {
     use serde_json::{json, Value};
     let h = std::env::var("HOME").map_err(|e| e.to_string())?;
@@ -275,7 +275,7 @@ fn connect_claude_desktop() -> Result<String, String> {
     let obj = cfg.as_object_mut().ok_or("existing config is not a JSON object")?;
     let servers = obj.entry("mcpServers").or_insert_with(|| json!({}));
     let map = servers.as_object_mut().ok_or("mcpServers is not an object")?;
-    map.insert("editai".into(), json!({"command": App::mcp_path(), "args": []}));
+    map.insert("stagehand".into(), json!({"command": App::mcp_path(), "args": []}));
     if file.exists() {
         let _ = std::fs::copy(&file, dir.join("claude_desktop_config.json.bak"));
     }

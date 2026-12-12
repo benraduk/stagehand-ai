@@ -8,8 +8,8 @@ use crate::engine;
 use crate::home::ellipsize;
 use crate::state::Tab;
 use crate::theme::*;
-use editai_core::project::letter;
-use editai_core::sync::GOOD_SCORE;
+use stagehand_core::project::letter;
+use stagehand_core::sync::GOOD_SCORE;
 
 impl App {
     pub fn inspector_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, rect: Rect) {
@@ -168,7 +168,7 @@ impl App {
         let transcribed = self.ed.as_ref().unwrap().project.transcribed;
         let busy = self.ed.as_ref().unwrap().transcribing.is_some();
         let msg = if transcribed {
-            "Connected cameras, a transcript and stills: Claude can read the show, see each camera and cut it. Say: “Edit my open EditAI project.”"
+            "Connected cameras, a transcript and stills: Claude can read the show, see each camera and cut it. Say: “Edit my open Stagehand project.”"
         } else if busy {
             "The transcript is being made. Claude needs it to follow who is talking."
         } else {
@@ -292,10 +292,10 @@ impl App {
             shift = p.rebase();
         });
         if shift != 0 {
-            let words: Vec<_> = ed.words.iter().map(|w| editai_core::transcript::Word(w.0.clone(), (w.1 as i64 + shift).max(0) as u32, (w.2 as i64 + shift).max(0) as u32)).collect();
+            let words: Vec<_> = ed.words.iter().map(|w| stagehand_core::transcript::Word(w.0.clone(), (w.1 as i64 + shift).max(0) as u32, (w.2 as i64 + shift).max(0) as u32)).collect();
             ed.set_words(words);
             ed.t = (ed.t + shift as f64).max(0.0);
-            let _ = editai_core::store::save_transcript(&ed.dir, &editai_core::transcript::Transcript { model: ed.project.model.clone(), words: ed.words.clone() });
+            let _ = stagehand_core::store::save_transcript(&ed.dir, &stagehand_core::transcript::Transcript { model: ed.project.model.clone(), words: ed.words.clone() });
         }
     }
 

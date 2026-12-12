@@ -4,7 +4,7 @@ use eframe::egui::{self, epaint, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Se
 
 use crate::app::{App, Modal};
 use crate::theme::*;
-use editai_core::project::letter;
+use stagehand_core::project::letter;
 
 pub fn rounded_path(rect: Rect, rad: f32) -> Vec<Pos2> {
     let mut pts = Vec::new();
@@ -94,7 +94,7 @@ impl App {
             // brand
             let icon = Rect::from_min_size(pos2(left, y), vec2(64.0, 64.0));
             self.icons_app_icon(ui, icon);
-            label(ui, pos2(left + 80.0, y + 22.0), Align2::LEFT_CENTER, "EditAI", bold(26.0), TEXT);
+            label(ui, pos2(left + 80.0, y + 22.0), Align2::LEFT_CENTER, "Stagehand", bold(26.0), TEXT);
             label(ui, pos2(left + 80.0, y + 48.0), Align2::LEFT_CENTER, "Every camera in, one cut out. Edit with Claude.", font(14.0), MUTED);
             y += 64.0 + 30.0;
 

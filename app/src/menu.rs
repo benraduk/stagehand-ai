@@ -18,11 +18,11 @@ pub fn take() -> Vec<String> {
 
 pub fn install(ctx: &egui::Context) -> Option<AppMenu> {
     let sep = PredefinedMenuItem::separator;
-    let app = Submenu::new("EditAI", true);
+    let app = Submenu::new("Stagehand", true);
     // Quit goes through the app so unsaved edits can be offered a save first.
-    let quit = MenuItem::with_id("app.quit", "Quit EditAI", true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
+    let quit = MenuItem::with_id("app.quit", "Quit Stagehand", true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
     app.append_items(&[
-        &PredefinedMenuItem::about(Some("About EditAI"), None),
+        &PredefinedMenuItem::about(Some("About Stagehand"), None),
         &sep(),
         &PredefinedMenuItem::hide(None),
         &PredefinedMenuItem::hide_others(None),

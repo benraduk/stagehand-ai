@@ -1,4 +1,4 @@
-// Renders the EditAI app icon (1024x1024) with CoreGraphics.
+// Renders the Stagehand app icon (1024x1024) with CoreGraphics.
 // Usage: swift scripts/make-icon.swift app/icons/icon-1024.png
 import AppKit
 import CoreGraphics

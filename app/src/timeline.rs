@@ -9,8 +9,8 @@ use crate::editor::fmt;
 use crate::home::ellipsize;
 use crate::state::Drag;
 use crate::theme::*;
-use editai_core::project::{letter, Seg, MIN_SEG_MS};
-use editai_core::store::WAVE_STEP_MS;
+use stagehand_core::project::{letter, Seg, MIN_SEG_MS};
+use stagehand_core::store::WAVE_STEP_MS;
 
 const GUTTER: f32 = 148.0;
 const TOOLBAR: f32 = 40.0;

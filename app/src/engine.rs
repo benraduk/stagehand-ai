@@ -1,13 +1,13 @@
 //! The import pipeline (probe, hear every camera, line them up, waveforms, preview stills,
 //! transcript) and the render plan handed to the native player and exporter.
-//! Used by the app and by the headless `EditAI import` / `EditAI export` commands.
+//! Used by the app and by the headless `Stagehand import` / `Stagehand export` commands.
 
 use crate::native;
 use crate::whisper;
-use editai_core::project::{new_id, now_ms, slug, Angle, Project};
-use editai_core::store::{self, THUMB_STEP_MS, WAVE_STEP_MS};
-use editai_core::sync;
-use editai_core::transcript::{Transcript, Word};
+use stagehand_core::project::{new_id, now_ms, slug, Angle, Project};
+use stagehand_core::store::{self, THUMB_STEP_MS, WAVE_STEP_MS};
+use stagehand_core::sync;
+use stagehand_core::transcript::{Transcript, Word};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +31,7 @@ pub fn unique_dir(title: &str) -> PathBuf {
 
 pub fn default_export_dir() -> String {
     let h = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    format!("{h}/Movies/EditAI")
+    format!("{h}/Movies/Stagehand")
 }
 
 fn file_title(path: &str) -> String {
@@ -392,7 +392,7 @@ pub fn out_fps(proj: &Project) -> u32 {
 /// The JSON the native layer builds its composition from.
 pub fn plan_json(proj: &Project, width: u32, height: u32, fps: u32) -> String {
     let plan = proj.plan();
-    let seg = |s: &editai_core::project::PlanSeg| json!({"out": s.out_ms, "src": s.src_ms, "len": s.len_ms, "angle": s.angle});
+    let seg = |s: &stagehand_core::project::PlanSeg| json!({"out": s.out_ms, "src": s.src_ms, "len": s.len_ms, "angle": s.angle});
     json!({
         "angles": proj.angles.iter().map(|a| json!({"path": a.path})).collect::<Vec<_>>(),
         "video": plan.video.iter().map(seg).collect::<Vec<_>>(),

@@ -1,4 +1,4 @@
-//! EditAI's palette (warm Claude-desktop grays with an orange accent), fonts, and the small drawing
+//! Stagehand's palette (warm Claude-desktop grays with an orange accent), fonts, and the small drawing
 //! helpers every screen shares.
 
 use std::sync::Arc;

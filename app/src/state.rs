@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::TextureHandle;
-use editai_core::project::{Plan, Project};
-use editai_core::store;
-use editai_core::transcript::{sentences, Sentence, Word};
+use stagehand_core::project::{Plan, Project};
+use stagehand_core::store;
+use stagehand_core::transcript::{sentences, Sentence, Word};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -129,7 +129,7 @@ impl Editor {
         self.plan.out_len as f64
     }
 
-    pub fn sel_seg(&self) -> Option<editai_core::project::Seg> {
+    pub fn sel_seg(&self) -> Option<stagehand_core::project::Seg> {
         self.sel.and_then(|i| self.project.segs.get(i).copied())
     }
 

@@ -3,7 +3,7 @@
 //! Nothing is uploaded. The only network request is the optional, user-started download of a
 //! ggml model file; after that everything runs on this machine.
 
-use editai_core::transcript::{clean_words, Word};
+use stagehand_core::transcript::{clean_words, Word};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
@@ -18,7 +18,7 @@ const BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/mai
 
 pub fn data_dir() -> PathBuf {
     let h = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(h).join("Library/Application Support/dev.mdnlabs.editai")
+    PathBuf::from(h).join("Library/Application Support/app.stagehand.mac")
 }
 
 fn models_dir() -> PathBuf {
@@ -33,10 +33,10 @@ pub fn model_present(id: &str) -> bool {
     info(id).map(|(f, _)| models_dir().join(f).exists() || sibling_copy(f).is_some()).unwrap_or(false)
 }
 
-/// ScreenCraft and OpenClip keep the same ggml files; reuse them instead of downloading again.
+/// EditAI, ScreenCraft and OpenClip keep the same ggml files; reuse them instead of downloading again.
 fn sibling_copy(file: &str) -> Option<PathBuf> {
     let h = std::env::var("HOME").ok()?;
-    ["dev.openclip.app", "dev.clipcraft.app", "dev.screencraft.app"]
+    ["dev.mdnlabs.editai", "dev.openclip.app", "dev.clipcraft.app", "dev.screencraft.app"]
         .iter()
         .map(|d| PathBuf::from(&h).join("Library/Application Support").join(d).join("models").join(file))
         .find(|p| p.exists())

@@ -1,4 +1,4 @@
-//! EditAI core: pure Rust, no platform code. The app shell and the MCP server both build on it.
+//! Stagehand core: pure Rust, no platform code. The app shell and the MCP server both build on it.
 
 pub mod autocut;
 pub mod mcp;

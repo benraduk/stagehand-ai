@@ -519,33 +519,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "editai"
-version = "0.1.0"
-dependencies = [
- "cc",
- "editai-core",
- "eframe",
- "image",
- "muda",
- "rfd",
- "serde",
- "serde_json",
- "ureq",
- "whisper-rs",
-]
-
-[[package]]
-name = "editai-core"
-version = "0.1.0"
-dependencies = [
- "base64",
- "image",
- "rustfft",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "eframe"
 version = "0.36.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2561,6 +2534,33 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stagehand"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "eframe",
+ "image",
+ "muda",
+ "rfd",
+ "serde",
+ "serde_json",
+ "stagehand-core",
+ "ureq",
+ "whisper-rs",
+]
+
+[[package]]
+name = "stagehand-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "image",
+ "rustfft",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "static_assertions"

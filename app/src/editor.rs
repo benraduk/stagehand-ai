@@ -7,8 +7,8 @@ use crate::app::{App, Modal};
 use crate::engine;
 use crate::home::ellipsize;
 use crate::theme::*;
-use editai_core::project::{letter, now_ms};
-use editai_core::store;
+use stagehand_core::project::{letter, now_ms};
+use stagehand_core::store;
 
 pub fn fmt(ms: f64, tenths: bool) -> String {
     let ms = ms.max(0.0);
@@ -62,13 +62,9 @@ impl App {
         let mut row = Row::new(inner, 8.0);
 
         let r = row.left(32.0, 32.0);
-        if icon_button(ui, &self.icons, Id::new("x_link"), r, "xlogo", false, "EditAI on X (@mdnlabs)").clicked() {
-            open_url("https://x.com/mdnlabs");
-        }
-        let r = row.left(32.0, 32.0);
         row.x -= 4.0;
-        if icon_button(ui, &self.icons, Id::new("gh_link"), r, "github", false, "EditAI on GitHub").clicked() {
-            open_url("https://github.com/MarshallNickolauson/EditAI");
+        if icon_button(ui, &self.icons, Id::new("gh_link"), r, "github", false, "Stagehand on GitHub").clicked() {
+            open_url("https://github.com/benraduk/stagehand-ai");
         }
         // Projects
         let pw = 6.0 + 16.0 + 4.0 + text_w(ui, "Projects", font(13.0)) + 10.0;
@@ -275,7 +271,7 @@ impl App {
                     ("No audio · not synced".to_string(), hex(0xe6a24d))
                 } else if manual {
                     (format!("{:+.2}s · set by hand", off as f64 / 1000.0), MUTED)
-                } else if score >= editai_core::sync::GOOD_SCORE {
+                } else if score >= stagehand_core::sync::GOOD_SCORE {
                     (format!("{:+.2}s · synced", off as f64 / 1000.0), OK)
                 } else if score > 0.0 {
                     (format!("{:+.2}s · check sync", off as f64 / 1000.0), hex(0xe6a24d))

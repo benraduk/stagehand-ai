@@ -1,6 +1,6 @@
 //! A tiny MCP server over stdio.
 //!
-//! Claude launches `editai-mcp` itself (Claude Desktop / Claude Code), so there is nothing to host
+//! Claude launches `stagehand-mcp` itself (Claude Desktop / Claude Code), so there is nothing to host
 //! or deploy. The tools are shaped so a whole episode costs few tokens: the transcript is sentences
 //! with ids, cameras are letters, an edit is a short list of "switch to camera X here" points, and
 //! stills of every camera come back as one picture.
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-const INSTRUCTIONS: &str = "EditAI is a multi-camera video editor. The user has dropped several camera angles of the same \
+const INSTRUCTIONS: &str = "Stagehand is a multi-camera video editor. The user has dropped several camera angles of the same \
 recording into the app; they are already lined up by audio, so every angle shares one timeline (seconds). You are the director: \
 decide which camera is on screen at each moment. Workflow: (1) get_project for the angles (letters A, B, C...) and length; \
 (2) get_transcript to read what is said, in sentence ids; (3) get_frames at a few moments to see what each camera shows, and \
@@ -26,7 +26,7 @@ fn tools() -> Value {
     json!([
       {
         "name": "list_projects",
-        "description": "List EditAI projects (id, title, cameras, length). Usually unnecessary: tools default to the project open in the app.",
+        "description": "List Stagehand projects (id, title, cameras, length). Usually unnecessary: tools default to the project open in the app.",
         "inputSchema": {"type":"object","properties":{}}
       },
       {
@@ -104,7 +104,7 @@ fn tools() -> Value {
 fn prompts() -> Value {
     json!([{
       "name": "edit_video",
-      "description": "Cut the open EditAI project between its cameras.",
+      "description": "Cut the open Stagehand project between its cameras.",
       "arguments": [
         {"name":"style","description":"e.g. fast and punchy, calm interview, podcast","required":false}
       ]
@@ -139,7 +139,7 @@ struct Talk {
 
 fn talk(l: &Loaded) -> Result<Talk, String> {
     if !l.p.transcribed {
-        return Err(format!("\"{}\" is still being transcribed in EditAI. Try again in a minute, or use auto_cut / times without the transcript.", l.p.title));
+        return Err(format!("\"{}\" is still being transcribed in Stagehand. Try again in a minute, or use auto_cut / times without the transcript.", l.p.title));
     }
     let t = store::load_transcript(&l.dir)?;
     let sents = sentences(&t.words);
@@ -180,7 +180,7 @@ fn secs(v: &Value, k: &str) -> Option<u64> {
 fn tool_list_projects() -> Result<Value, String> {
     let all = store::list();
     if all.is_empty() {
-        return Ok(text_result("No projects. Open EditAI and drop your camera files in."));
+        return Ok(text_result("No projects. Open Stagehand and drop your camera files in."));
     }
     let mut s = String::new();
     for p in all {
@@ -355,7 +355,7 @@ fn publish(l: &Loaded, p: &Project, note: &str) -> Result<String, String> {
     let prev = store::load_suggestion(&l.dir);
     let rev = prev.rev.max(l.p.applied_rev) + 1;
     store::save_suggestion(&l.dir, &store::Suggestion { rev, segs: p.segs.clone(), note: note.to_string() })?;
-    Ok(format!("Saved: {} shots, {} long (was {}). It appears in EditAI now; the user can undo with ⌘Z.", p.segs.len(), fmt_ts(p.out_len()), fmt_ts(l.p.out_len())))
+    Ok(format!("Saved: {} shots, {} long (was {}). It appears in Stagehand now; the user can undo with ⌘Z.", p.segs.len(), fmt_ts(p.out_len()), fmt_ts(l.p.out_len())))
 }
 
 fn tool_set_edit(args: &Value) -> Result<Value, String> {
@@ -488,7 +488,7 @@ pub fn handle(msg: &Value) -> Option<Value> {
             ok(json!({
                 "protocolVersion": ver,
                 "capabilities": {"tools": {}, "prompts": {}},
-                "serverInfo": {"name": "editai", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "stagehand", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": INSTRUCTIONS
             }))
         }
@@ -502,7 +502,7 @@ pub fn handle(msg: &Value) -> Option<Value> {
         "prompts/list" => ok(json!({"prompts": prompts()})),
         "prompts/get" => {
             let a = params.get("arguments").cloned().unwrap_or(json!({}));
-            let mut t = String::from("Edit my open EditAI project between its cameras: get_project, read the transcript, look at a few frames, then set_edit. Cut to the speaker, use the wide for transitions, keep shots over two seconds, and remove dead air. Keep your reply brief.");
+            let mut t = String::from("Edit my open Stagehand project between its cameras: get_project, read the transcript, look at a few frames, then set_edit. Cut to the speaker, use the wide for transitions, keep shots over two seconds, and remove dead air. Keep your reply brief.");
             if let Some(s) = a.get("style").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 t.push_str(&format!(" Style: {s}."));
             }
@@ -570,8 +570,8 @@ mod tests {
     #[test]
     fn end_to_end_with_a_project() {
         let tmp = std::env::temp_dir().join(format!("ea-test-{}", new_id("")));
-        std::env::set_var("EDITAI_HOME", &tmp);
-        let dir = tmp.join("t.editai");
+        std::env::set_var("STAGEHAND_HOME", &tmp);
+        let dir = tmp.join("t.stagehand");
         std::fs::create_dir_all(&dir).unwrap();
         let mk = |n: &str, off: i64| Angle { id: new_id("a"), name: n.into(), path: "/x.mp4".into(), duration_ms: 60_000, width: 1920, height: 1080, fps: 30.0, has_audio: true, offset_ms: off, sync_score: 20.0, ..Default::default() };
         let mut p = Project { id: "p1".into(), title: "Test show".into(), transcribed: true, angles: vec![mk("Wide", 0), mk("Host", 1000)], ..Default::default() };

@@ -19,7 +19,7 @@ mod whisper;
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    // `EditAI import <video>...` / `EditAI export <project>` run headless.
+    // `Stagehand import <video>...` / `Stagehand export <project>` run headless.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = cli::run(&args) {
         std::process::exit(code);
@@ -32,7 +32,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: viewport
-            .with_title("EditAI")
+            .with_title("Stagehand")
             .with_inner_size([1480, 920].map(|v: i32| v as f32))
             .with_min_inner_size([1160.0, 720.0])
             .with_fullsize_content_view(true)
@@ -41,5 +41,5 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("EditAI", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("Stagehand", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, ViewportCommand};
-use editai_core::autocut;
-use editai_core::project::now_ms;
-use editai_core::store::{self, Summary};
+use stagehand_core::autocut;
+use stagehand_core::project::now_ms;
+use stagehand_core::store::{self, Summary};
 use serde_json::{json, Value};
 
 use crate::engine::{self, Emit};
@@ -130,7 +130,7 @@ impl App {
 
     pub fn mcp_path() -> String {
         let exe = std::env::current_exe().unwrap_or_default();
-        exe.parent().map(|d| d.join("editai-mcp")).unwrap_or_default().to_string_lossy().into_owned()
+        exe.parent().map(|d| d.join("stagehand-mcp")).unwrap_or_default().to_string_lossy().into_owned()
     }
 
     // ───────── projects
@@ -413,7 +413,7 @@ impl App {
         let o = autocut::Opts { min_ms: (ed.min_shot_s * 1000.0) as u64, max_ms: (ed.max_shot_s * 1000.0) as u64, angles: Vec::new() };
         let total = ed.project.timeline_len();
         let sents = if ed.sents.is_empty() {
-            (1..total / 2500).map(|i| editai_core::transcript::Sentence { w0: 0, w1: 0, t0: (i * 2500) as u32, t1: (i * 2500 + 2000) as u32 }).collect()
+            (1..total / 2500).map(|i| stagehand_core::transcript::Sentence { w0: 0, w1: 0, t0: (i * 2500) as u32, t1: (i * 2500 + 2000) as u32 }).collect()
         } else {
             ed.sents.clone()
         };
@@ -565,7 +565,7 @@ impl App {
 }
 
 /// The stretches inside the footage that the user has cut out of the edit.
-pub fn removed_gaps(p: &editai_core::project::Project) -> Vec<(u64, u64)> {
+pub fn removed_gaps(p: &stagehand_core::project::Project) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     for (cs, ce) in p.union_coverage() {
         let mut at = cs;
@@ -637,8 +637,8 @@ impl eframe::App for App {
         }
         // F12 saves a screenshot of the window (used for the docs and the website)
         let mut want_shot = ctx.input(|i| i.key_pressed(Key::F12));
-        // EDITAI_AUTO_SHOT=1 also saves one whenever the open tab changes (for scripted doc screenshots)
-        if std::env::var("EDITAI_AUTO_SHOT").is_ok() {
+        // STAGEHAND_AUTO_SHOT=1 also saves one whenever the open tab changes (for scripted doc screenshots)
+        if std::env::var("STAGEHAND_AUTO_SHOT").is_ok() {
             let key = self.ed.as_ref().map_or("home".to_string(), |e| format!("{:?}", e.tab));
             if key != self.shot_key {
                 self.shot_key = key;
@@ -655,7 +655,7 @@ impl eframe::App for App {
         let shots: Vec<Arc<egui::ColorImage>> = ctx.input(|i| i.raw.events.iter().filter_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }).collect());
         for img in shots {
             let dir = std::env::var("HOME").map(|h| format!("{h}/Pictures")).unwrap_or_else(|_| ".".into());
-            let path = format!("{dir}/EditAI-{}.png", now_ms());
+            let path = format!("{dir}/Stagehand-{}.png", now_ms());
             let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             if image::save_buffer(&path, &rgba, img.width() as u32, img.height() as u32, image::ColorType::Rgba8).is_ok() {
                 self.toast(format!("Saved {path}"));

@@ -1,9 +1,9 @@
 [package]
-name = "editai-core"
+name = "stagehand-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Project model, camera sync, auto-cut planner and MCP server for EditAI"
+description = "Project model, camera sync, auto-cut planner and MCP server for Stagehand"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -13,5 +13,5 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 base64 = "0.22"
 
 [[bin]]
-name = "editai-mcp"
-path = "src/bin/editai-mcp.rs"
+name = "stagehand-mcp"
+path = "src/bin/stagehand-mcp.rs"

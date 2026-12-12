@@ -9,20 +9,20 @@ use crate::transcript::Transcript;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const EXT: &str = "editai";
+pub const EXT: &str = "stagehand";
 /// Milliseconds per waveform bin.
 pub const WAVE_STEP_MS: u64 = 20;
 /// Milliseconds between preview stills of each angle.
 pub const THUMB_STEP_MS: u64 = 5000;
 
 pub fn home() -> PathBuf {
-    if let Ok(p) = std::env::var("EDITAI_HOME") {
+    if let Ok(p) = std::env::var("STAGEHAND_HOME") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
     }
     let h = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(h).join("EditAI Projects")
+    PathBuf::from(h).join("Stagehand Projects")
 }
 
 pub fn project_file(dir: &Path) -> PathBuf {
@@ -137,7 +137,7 @@ pub fn resolve(which: Option<&str>) -> Result<PathBuf, String> {
     }
     let all = list();
     if all.is_empty() {
-        return Err("No EditAI projects yet. Open EditAI and drop your camera files in first.".into());
+        return Err("No Stagehand projects yet. Open Stagehand and drop your camera files in first.".into());
     }
     match which.map(str::trim).filter(|s| !s.is_empty()) {
         Some(q) => {

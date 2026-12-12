@@ -1,9 +1,9 @@
-//! Headless commands: `EditAI import a.mp4 b.mp4 ...`, `EditAI info [project]`, `EditAI export [project]`.
+//! Headless commands: `Stagehand import a.mp4 b.mp4 ...`, `Stagehand info [project]`, `Stagehand export [project]`.
 //! The same code the app runs, usable from a terminal or a script.
 
 use crate::engine::{self, Emit, ImportOpts};
-use editai_core::project::letter;
-use editai_core::store;
+use stagehand_core::project::letter;
+use stagehand_core::store;
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -15,14 +15,14 @@ pub fn run(args: &[String]) -> Option<i32> {
         "export" => Some(export(args.get(1).map(String::as_str))),
         "info" => Some(info(args.get(1).map(String::as_str))),
         "--help" | "-h" | "help" => {
-            println!("EditAI [import <video>... [--no-transcribe] | info [project] | export [project]]");
+            println!("Stagehand [import <video>... [--no-transcribe] | info [project] | export [project]]");
             Some(0)
         }
         _ => None,
     }
 }
 
-fn load(which: Option<&str>) -> Result<(std::path::PathBuf, editai_core::project::Project), String> {
+fn load(which: Option<&str>) -> Result<(std::path::PathBuf, stagehand_core::project::Project), String> {
     let dir = store::resolve(which)?;
     let mut p = store::load_project(&dir)?;
     // an edit Claude saved that the app has not picked up yet
