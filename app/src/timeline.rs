@@ -250,6 +250,19 @@ impl App {
             }
         }
 
+        // transitions: a faint band over the overlap and a small diamond on the cut
+        for x in &self.ed.as_ref().unwrap().plan.transitions {
+            let (xa, xc, xb) = (x_of((x.t_ms - x.before_ms) as f64), x_of(x.t_ms as f64), x_of((x.t_ms + x.after_ms) as f64));
+            if xb < lane_left || xa > lane_right {
+                continue;
+            }
+            let band = Rect::from_min_max(pos2(xa.max(lane_left), prog.bottom() - 7.0), pos2(xb.min(lane_right), prog.bottom() - 3.0));
+            clip.rect_filled(band, r_(2), alpha(Color32::WHITE, 0.55));
+            let c = pos2(xc, prog.top() + 7.0);
+            let d = vec![pos2(c.x, c.y - 4.5), pos2(c.x + 4.5, c.y), pos2(c.x, c.y + 4.5), pos2(c.x - 4.5, c.y)];
+            clip.add(egui::Shape::convex_polygon(d, Color32::WHITE, Stroke::new(1.0, BG)));
+        }
+
         // camera lanes
         for (li, lane) in lane_rects.iter().enumerate() {
             fill_clip(&clip, *lane, 7, alpha(BG, 0.8));

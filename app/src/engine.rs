@@ -539,7 +539,7 @@ pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos: &[Op
     if let Some(m) = &proj.master {
         files.push(json!({"path": m.path}));
     }
-    json!({
+    let mut v = json!({
         "angles": files,
         "video": plan.video.iter().map(seg).collect::<Vec<_>>(),
         "audio": plan.audio.iter().map(seg).collect::<Vec<_>>(),
@@ -549,8 +549,33 @@ pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos: &[Op
         "fps": fps.as_f64().round() as u32,
         "fpsNum": fps.num,
         "fpsDen": fps.den,
-    })
-    .to_string()
+    });
+    // transitions (music projects), fully resolved by the core: the native layer only draws them.
+    // Left out when there are none, so a project without transitions builds exactly as before.
+    if !plan.transitions.is_empty() {
+        v["transitions"] = transitions_json(proj, &plan.transitions);
+    }
+    v.to_string()
+}
+
+/// The plan's transitions for the native layer: where (`out`), how long each side runs
+/// (`before`, `after`), the look, the two takes, and where in each file the overlap starts
+/// (`fromSrc`: the outgoing take at the cut, `toSrc`: the incoming take `before` ms early).
+pub fn transitions_json(proj: &Project, tr: &[stagehand_core::project::PlanTransition]) -> Value {
+    tr.iter()
+        .map(|x| {
+            json!({
+                "out": x.out_ms,
+                "before": x.before_ms,
+                "after": x.after_ms,
+                "kind": x.kind.name(),
+                "from": x.from,
+                "to": x.to,
+                "fromSrc": proj.angles[x.from].src_ms(x.t_ms),
+                "toSrc": proj.angles[x.to].src_ms(x.t_ms - x.before_ms),
+            })
+        })
+        .collect()
 }
 
 // ───────── angle viewer

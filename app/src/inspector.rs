@@ -11,6 +11,8 @@ use crate::theme::*;
 use stagehand_core::master_project;
 use stagehand_core::project::{letter, Level, Pick, SyncStatus};
 use stagehand_core::sync::GOOD_SCORE;
+use stagehand_core::timebase::{self, Fps};
+use stagehand_core::transitions::{frames_to_ms, TransitionKind, TransitionStyle, DEFAULT_FRAMES, PRESET_FRAMES};
 
 impl App {
     pub fn inspector_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, rect: Rect) {
@@ -114,6 +116,10 @@ impl App {
                 label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Click a shot in the timeline.", font(12.5), MUTED);
                 y += 28.0;
             }
+        }
+        // ── transition into the selected shot, and the project default (music projects)
+        if self.ed.as_ref().unwrap().project.has_master() && n_angles > 1 {
+            y = self.transitions_block(ui, x, y, w);
         }
         y += 14.0;
         ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
@@ -250,6 +256,60 @@ impl App {
             self.modal = crate::app::Modal::Connect { result: None, mcp_path: App::mcp_path(), mcp_exists: std::path::Path::new(&App::mcp_path()).exists() };
         }
         y + 32.0
+    }
+
+    /// The transition on the cut at the start of the selected shot (what plays going into it), and
+    /// the project default every other cut uses. Each change is one undo step.
+    fn transitions_block(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        let (cut, fps, def, here, drawn) = {
+            let ed = self.ed.as_ref().unwrap();
+            let p = &ed.project;
+            let cut = ed.sel_shot().map(|s| s.start_ms).filter(|&t| p.is_cut(t));
+            let drawn = cut.and_then(|t| ed.plan.transitions.iter().find(|x| x.t_ms == t).copied());
+            (cut, timebase::project_fps(p), p.default_transition, cut.map(|t| p.effective_transition(t)), drawn)
+        };
+        if let (Some(t), Some(cur)) = (cut, here) {
+            y += 6.0;
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Transition in", bold(12.0), LABEL);
+            y += 22.0;
+            let (ny, pick) = transition_picker(ui, x, y, w, "tr_cut", cur, fps);
+            y = ny;
+            let has_override = self.ed.as_ref().unwrap().project.transition_at(t).is_some();
+            let note = match (drawn, cur.is_cut()) {
+                (Some(d), _) => format!("{} frames, centred on the cut. The song and the cut stay where they are.", d.frames),
+                (None, false) => "Not enough footage either side: this plays as a hard cut.".to_string(),
+                (None, true) => String::new(),
+            };
+            for l in wrap_lines(ui, &note, font(11.5), w, 3) {
+                label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(11.5), MUTED);
+                y += 16.0;
+            }
+            if has_override && def.is_some() {
+                let rw = pill_size(ui, "Use the default", true).x;
+                if pill(ui, Id::new("tr_reset"), Rect::from_min_size(pos2(x, y + 2.0), vec2(rw, 26.0)), "Use the default", false, true, true).clicked() {
+                    self.ed.as_mut().unwrap().commit(|p| {
+                        p.set_transition(t, None);
+                    });
+                }
+                y += 32.0;
+            }
+            if let Some(st) = pick {
+                self.ed.as_mut().unwrap().commit(|p| {
+                    p.set_transition(t, Some(st));
+                });
+            }
+        }
+        y += 8.0;
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Every other cut", bold(12.0), LABEL);
+        y += 22.0;
+        let (ny, pick) = transition_picker(ui, x, y, w, "tr_default", def.unwrap_or_default(), fps);
+        y = ny;
+        if let Some(st) = pick {
+            self.ed.as_mut().unwrap().commit(|p| p.set_default_transition(Some(st)));
+        }
+        let hint = "Auto-cut and the AI cut use this for their cuts.";
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, hint, font(11.5), MUTED);
+        y + 18.0
     }
 
     /// Camera groups: the selected shot at the level being edited, with a chip per choice.
@@ -657,4 +717,49 @@ fn slider_row(ui: &mut Ui, name: &str, value: &str, x: f32, y: f32, w: f32, v: &
     let r = Rect::from_min_size(pos2(x - 7.0, y + 20.0), vec2(w + 14.0, 22.0));
     slider(ui, Id::new(id), r, v, min, max, step);
     y + 46.0
+}
+
+/// A row of looks and, unless it is a hard cut, a row of lengths. Returns the new bottom and the
+/// style picked this frame, if any.
+fn transition_picker(ui: &mut Ui, x: f32, mut y: f32, w: f32, id: &str, cur: TransitionStyle, fps: Fps) -> (f32, Option<TransitionStyle>) {
+    let names = [
+        (TransitionKind::Cut, "Cut"),
+        (TransitionKind::Fade, "Dissolve"),
+        (TransitionKind::Fadeblack, "Dip to black"),
+        (TransitionKind::Fadewhite, "Dip to white"),
+        (TransitionKind::Wipeleft, "Wipe left"),
+        (TransitionKind::Wiperight, "Wipe right"),
+    ];
+    let mut picked = None;
+    let kind = if cur.is_cut() { TransitionKind::Cut } else { cur.kind };
+    let mut cx = x;
+    for (k, name) in names {
+        let pw = pill_size(ui, name, true).x;
+        if cx + pw > x + w && cx > x {
+            cx = x;
+            y += 32.0;
+        }
+        let r = Rect::from_min_size(pos2(cx, y), vec2(pw, 26.0));
+        if pill(ui, Id::new((id, "kind", k.name())), r, name, kind == k, true, true).clicked() && kind != k {
+            let dur = if cur.dur_ms > 0 { cur.dur_ms } else { frames_to_ms(fps, DEFAULT_FRAMES) };
+            picked = Some(TransitionStyle { kind: k, dur_ms: if k == TransitionKind::Cut { 0 } else { dur } });
+        }
+        cx += pw + 6.0;
+    }
+    y += 32.0;
+    if kind != TransitionKind::Cut {
+        let now = fps.nearest_frame(cur.dur_ms);
+        let mut cx = x;
+        for f in PRESET_FRAMES {
+            let name = format!("{f} frames");
+            let pw = pill_size(ui, &name, true).x;
+            let r = Rect::from_min_size(pos2(cx, y), vec2(pw, 26.0));
+            if pill(ui, Id::new((id, "len", f)), r, &name, now == f, true, true).clicked() && now != f {
+                picked = Some(TransitionStyle { kind, dur_ms: frames_to_ms(fps, f) });
+            }
+            cx += pw + 6.0;
+        }
+        y += 32.0;
+    }
+    (y, picked)
 }

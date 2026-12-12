@@ -661,7 +661,14 @@ impl App {
             if sw.is_empty() {
                 return self.toast("No synced takes to cut between");
             }
-            ed.commit(|p| p.from_switches(&sw, &[]));
+            ed.commit(|p| {
+                // transitions on cuts that survive at the same (frame-snapped) time are kept; the
+                // project default applies to the new cuts
+                let kept = p.transitions.clone();
+                p.from_switches(&sw, &[]);
+                p.snap_to_frames(stagehand_core::timebase::project_fps(p));
+                p.keep_transitions_from(&kept);
+            });
             ed.sel = Some(0);
             let n = ed.project.segs.len();
             let how = if secs.is_empty() { "on the bar lines" } else { "by song section" };
