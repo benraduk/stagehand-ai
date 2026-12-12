@@ -431,9 +431,7 @@ mod tests {
         assert_eq!(p.cuts(), vec![9_880, 10_000]);
         p.set_transition(10_000, style(TransitionKind::Fade, 24));
         let x = p.plan().transitions[0];
-        assert!(x.before_ms <= 120, "{x:?}");
-        assert_eq!((x.before_ms, x.after_ms), (x.before_ms, x.before_ms));
-        assert_eq!(x.frames, 2, "3 frames of shot leave room for 1 frame either side");
+        assert_eq!((x.before_ms, x.after_ms, x.frames), (120, 120, 6), "the whole 3-frame shot, no further");
     }
 
     #[test]
