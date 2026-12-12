@@ -33,8 +33,8 @@ impl App {
             self.ed.as_mut().unwrap().tab = [Tab::Edit, Tab::Sync, Tab::Export][i];
         }
         let body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom()), rect.max);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("inspector_body").max_rect(body));
+        egui::ScrollArea::vertical().id_salt("inspector_body_scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let top0 = ui.cursor().min.y;
             let x = body.left() + pad;
             let w = body.width() - pad * 2.0;

@@ -90,8 +90,8 @@ impl App {
         let mut reset_dir = false;
         let mut offline_click: Option<String> = None;
 
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("home_list").max_rect(scroll_rect));
+        egui::ScrollArea::vertical().id_salt("home_list_scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let top0 = ui.cursor().min.y;
             let mut y = top0 + 24.0;
 

@@ -209,13 +209,13 @@ impl App {
         }
 
         let list = Rect::from_min_max(pos2(rect.left(), head.bottom()), pos2(rect.right() - 1.0, rect.bottom()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("cam_list").max_rect(list));
         let mut cut: Option<usize> = None;
         let mut audio: Option<usize> = None;
         let mut remove: Option<usize> = None;
         let mut start_rename: Option<usize> = None;
         let mut commit_rename: Option<(usize, String)> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        egui::ScrollArea::vertical().id_salt("cam_list_scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let top0 = ui.cursor().min.y;
             let mut y = top0 + 12.0;
             let (t, shown, selected_angle) = {
@@ -396,12 +396,12 @@ impl App {
         }
 
         let list = Rect::from_min_max(pos2(rect.left(), head.bottom()), pos2(rect.right() - 1.0, rect.bottom()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("group_list").max_rect(list));
         let mut cut_cam: Option<usize> = None;
         let mut cut_pick: Option<Pick> = None;
         let mut open: Option<usize> = None;
         let mut fold: Option<String> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        egui::ScrollArea::vertical().id_salt("group_list_scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let top0 = ui.cursor().min.y;
             let mut y = top0 + 12.0;
             let ed = self.ed.as_ref().unwrap();
