@@ -551,6 +551,9 @@ impl Project {
             return;
         }
         let t = t.clamp(v[i].0 + MIN_SEG_MS, v[i + 1].1.saturating_sub(MIN_SEG_MS).max(v[i].0 + MIN_SEG_MS));
+        // a transition on this cut (when it is on screen) moves with it; normalize drops it if
+        // the cut is no longer on screen
+        self.rekey_transition(v[i].1, t);
         v[i].1 = t;
         v[i + 1].0 = t;
         match level {
@@ -584,6 +587,8 @@ impl Project {
     pub fn bar_cut(&mut self, level: Level, beats: &crate::beats::Beats, bars: usize, sections: &[crate::sections::Section]) -> bool {
         let level = self.level_ok(level);
         let len = self.timeline_len();
+        // transitions on cuts that survive the re-cut (once snapped to frames) are kept
+        let kept = self.transitions.clone();
         let span_of = |p: &Project, m: &[usize]| -> Option<(u64, u64)> {
             let u: Vec<(u64, u64)> = m.iter().filter(|&&a| p.usable(a)).map(|&a| p.angles[a].span()).collect();
             Some((u.iter().map(|s| s.0).min()?, u.iter().map(|s| s.1).max()?))
@@ -625,6 +630,7 @@ impl Project {
             }
         }
         self.snap_to_frames(crate::timebase::project_fps(self));
+        self.keep_transitions_from(&kept);
         true
     }
 }

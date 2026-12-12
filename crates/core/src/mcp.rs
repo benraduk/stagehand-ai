@@ -650,8 +650,8 @@ fn tool_get_edit(args: &Value) -> Result<Value, String> {
 fn publish(l: &Loaded, p: &Project, note: &str) -> Result<String, String> {
     let prev = store::load_suggestion(&l.dir);
     let rev = prev.rev.max(l.p.applied_rev) + 1;
-    let (groups, top) = if p.has_master() { (Some(p.groups.clone()), p.top.clone()) } else { (None, Vec::new()) };
-    store::save_suggestion(&l.dir, &store::Suggestion { rev, segs: p.segs.clone(), note: note.to_string(), groups, top })?;
+    let (groups, top, transitions) = if p.has_master() { (Some(p.groups.clone()), p.top.clone(), Some(p.transitions.clone())) } else { (None, Vec::new(), None) };
+    store::save_suggestion(&l.dir, &store::Suggestion { rev, segs: p.segs.clone(), note: note.to_string(), groups, top, transitions })?;
     Ok(format!("Saved: {} shots, {} long (was {}). It appears in Stagehand now; the user can undo with ⌘Z.", p.segs.len(), fmt_ts(p.out_len()), fmt_ts(l.p.out_len())))
 }
 

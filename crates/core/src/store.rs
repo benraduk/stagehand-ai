@@ -187,6 +187,10 @@ pub struct Suggestion {
     pub groups: Option<Vec<crate::project::Group>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub top: Vec<crate::project::TopSeg>,
+    /// Transition overrides that go with `segs` (None: an older writer; keep the project's own
+    /// where their cut survives).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions: Option<Vec<crate::project::Transition>>,
 }
 pub fn load_suggestion(dir: &Path) -> Suggestion {
     read_json(&dir.join("suggestions.json")).unwrap_or_default()

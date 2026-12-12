@@ -759,6 +759,12 @@ impl App {
                         p.top = sug.top;
                     }
                     p.segs = sug.segs;
+                    // transitions travel with the shots; an older writer sends none, so the
+                    // project's own stay where their cut survives
+                    if let Some(t) = sug.transitions {
+                        p.transitions = t;
+                    }
+                    p.prune_transitions();
                     p.applied_rev = sug.rev;
                 });
                 ed.sel = Some(0);
