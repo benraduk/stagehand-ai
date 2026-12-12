@@ -486,6 +486,70 @@ pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps) -> String {
     .to_string()
 }
 
+// ───────── angle viewer
+
+/// Most takes the angle viewer shows at once (each is a live decode).
+pub const MAX_GRID: usize = 9;
+
+/// The angle viewer's layout: (columns, rows, the take shown in each cell in order).
+/// Only takes placed on the song are shown.
+pub fn angle_grid(proj: &Project) -> (usize, usize, Vec<usize>) {
+    let cells: Vec<usize> = (0..proj.angles.len()).filter(|&i| proj.usable(i)).take(MAX_GRID).collect();
+    let n = cells.len().max(1);
+    let cols = (n as f64).sqrt().ceil() as usize;
+    let rows = (n + cols - 1) / cols;
+    (cols, rows, cells)
+}
+
+/// Changes whenever what the angle viewer shows changes (takes, their places), but not on cuts.
+pub fn grid_key(proj: &Project) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let (_, _, cells) = angle_grid(proj);
+    for i in cells {
+        let a = &proj.angles[i];
+        (&a.path, a.offset_ms).hash(&mut h);
+    }
+    proj.master.as_ref().map(|m| (&m.path, m.duration_ms)).hash(&mut h);
+    h.finish()
+}
+
+/// The angle viewer's composition: every placed take in its own cell, playing over the song.
+/// Output time is song time.
+pub fn grid_plan_json(proj: &Project, width: u32, height: u32, fps: Fps) -> String {
+    let len = proj.timeline_len();
+    let (cols, rows, cells) = angle_grid(proj);
+    let master_index = proj.angles.len();
+    let mut files: Vec<Value> = proj.angles.iter().map(|a| json!({"path": a.path})).collect();
+    let mut audio = Vec::new();
+    if let Some(m) = &proj.master {
+        files.push(json!({"path": m.path}));
+        audio.push(json!({"out": 0, "src": 0, "len": len, "angle": master_index}));
+    }
+    let mut video = Vec::new();
+    for &i in &cells {
+        let a = &proj.angles[i];
+        let (s, e) = a.span();
+        let (s, e) = (s.min(len), e.min(len));
+        if e > s {
+            video.push(json!({"out": s, "src": a.src_ms(s), "len": e - s, "angle": i}));
+        }
+    }
+    json!({
+        "angles": files,
+        "video": video,
+        "audio": audio,
+        "outLen": len,
+        "width": width,
+        "height": height,
+        "fps": fps.as_f64().round() as u32,
+        "fpsNum": fps.num,
+        "fpsDen": fps.den,
+        "grid": {"cols": cols, "rows": rows, "cells": cells.iter().enumerate().map(|(k, &i)| json!({"angle": i, "col": k % cols, "row": k / cols})).collect::<Vec<_>>()},
+    })
+    .to_string()
+}
+
 fn unique_file(dir: &Path, stem: &str) -> PathBuf {
     let mut i = 1;
     loop {

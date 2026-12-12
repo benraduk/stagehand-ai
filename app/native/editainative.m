@@ -161,10 +161,80 @@ char *ea_thumbs(const char *path, int step_ms, int out_h, const char *out_dir, e
 
 static CMTime ms_time(double ms) { return CMTimeMake((int64_t)llround(ms), 1000); }
 
+// Sets the output frame rate: exact (23.976 = 24000/1001) when given, whole frames otherwise.
+static void set_rate(AVMutableVideoComposition *vc, NSDictionary *plan) {
+    int num = [plan[@"fpsNum"] intValue], den = [plan[@"fpsDen"] intValue];
+    if (num > 0 && den > 0) {
+        vc.frameDuration = CMTimeMake(den, num);
+    } else {
+        vc.frameDuration = CMTimeMake(1, MAX(1, [plan[@"fps"] intValue]));
+    }
+}
+
+// The angle viewer: every camera at once, each fitted into its own cell of a grid, over the song.
+// One instruction spans the whole song; a camera with no footage at a moment leaves its cell black.
+static NSString *build_grid(NSDictionary *plan, AVMutableComposition **outComp, AVMutableVideoComposition **outVC) {
+    NSArray *angles = plan[@"angles"], *video = plan[@"video"], *audio = plan[@"audio"];
+    NSDictionary *grid = plan[@"grid"];
+    double RW = [plan[@"width"] doubleValue], RH = [plan[@"height"] doubleValue];
+    double outLen = [plan[@"outLen"] doubleValue];
+    int cols = MAX(1, [grid[@"cols"] intValue]), rows = MAX(1, [grid[@"rows"] intValue]);
+    if (angles.count == 0 || video.count == 0 || RW < 2 || RH < 2 || outLen <= 0) return @"no synced takes to show";
+    AVMutableComposition *comp = [AVMutableComposition composition];
+    NSMutableArray *layers = [NSMutableArray array];
+    double cw = RW / cols, ch = RH / rows, pad = 2.0;
+    for (NSDictionary *s in video) {
+        int ai = [s[@"angle"] intValue];
+        if (ai < 0 || ai >= (int)angles.count) continue;
+        AVAssetTrack *src = [[open_asset([angles[ai][@"path"] UTF8String]) tracksWithMediaType:AVMediaTypeVideo] firstObject];
+        if (!src) continue;
+        int col = 0, row = 0;
+        for (NSDictionary *c in grid[@"cells"]) {
+            if ([c[@"angle"] intValue] == ai) { col = [c[@"col"] intValue]; row = [c[@"row"] intValue]; }
+        }
+        AVMutableCompositionTrack *ct = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
+        if (![ct insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil]) continue;
+        CGSize nat = src.naturalSize;
+        CGAffineTransform t = src.preferredTransform;
+        CGRect b = CGRectApplyAffineTransform(CGRectMake(0, 0, nat.width, nat.height), t);
+        double bw = cw - 2.0 * pad, bh = ch - 2.0 * pad;
+        double sc = MIN(bw / b.size.width, bh / b.size.height);
+        double x0 = col * cw + pad + (bw - b.size.width * sc) / 2.0, y0 = row * ch + pad + (bh - b.size.height * sc) / 2.0;
+        CGAffineTransform f = CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(-b.origin.x, -b.origin.y));
+        f = CGAffineTransformConcat(f, CGAffineTransformMakeScale(sc, sc));
+        f = CGAffineTransformConcat(f, CGAffineTransformMakeTranslation(x0, y0));
+        AVMutableVideoCompositionLayerInstruction *li = [AVMutableVideoCompositionLayerInstruction videoCompositionLayerInstructionWithAssetTrack:ct];
+        [li setTransform:f atTime:kCMTimeZero];
+        [layers addObject:li];
+    }
+    if (layers.count == 0) return @"no synced takes to show";
+    AVMutableCompositionTrack *at = nil;
+    for (NSDictionary *s in audio) {
+        int ai = [s[@"angle"] intValue];
+        if (ai < 0 || ai >= (int)angles.count) continue;
+        AVAssetTrack *src = [[open_asset([angles[ai][@"path"] UTF8String]) tracksWithMediaType:AVMediaTypeAudio] firstObject];
+        if (!src) continue;
+        if (!at) at = [comp addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
+        [at insertTimeRange:CMTimeRangeMake(ms_time([s[@"src"] doubleValue]), ms_time([s[@"len"] doubleValue])) ofTrack:src atTime:ms_time([s[@"out"] doubleValue]) error:nil];
+    }
+    AVMutableVideoCompositionInstruction *ins = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
+    ins.timeRange = CMTimeRangeMake(kCMTimeZero, ms_time(outLen));
+    ins.layerInstructions = layers;
+    ins.backgroundColor = [NSColor blackColor].CGColor;
+    AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
+    vc.instructions = @[ins];
+    vc.renderSize = CGSizeMake(RW, RH);
+    set_rate(vc, plan);
+    *outComp = comp;
+    *outVC = vc;
+    return nil;
+}
+
 // Builds one composition out of every camera plus the sound, with a video instruction per shot that
 // shows only that shot's camera, fitted into the output frame. Used by both the player and the exporter,
 // so what you see is what you export.
 static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, AVMutableVideoComposition **outVC) {
+    if (plan[@"grid"]) return build_grid(plan, outComp, outVC);
     NSArray *angles = plan[@"angles"], *video = plan[@"video"], *audio = plan[@"audio"];
     double RW = [plan[@"width"] doubleValue], RH = [plan[@"height"] doubleValue];
     if (angles.count == 0 || video.count == 0 || RW < 2 || RH < 2) return @"nothing to play";
@@ -237,14 +307,7 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
     AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
     vc.instructions = filled;
     vc.renderSize = CGSizeMake(RW, RH);
-    // exact rates (23.976 = 24000/1001) when given; whole frames per second otherwise
-    int num = [plan[@"fpsNum"] intValue], den = [plan[@"fpsDen"] intValue];
-    if (num > 0 && den > 0) {
-        vc.frameDuration = CMTimeMake(den, num);
-    } else {
-        int fps = MAX(1, [plan[@"fps"] intValue]);
-        vc.frameDuration = CMTimeMake(1, fps);
-    }
+    set_rate(vc, plan);
     *outComp = comp;
     *outVC = vc;
     return nil;
