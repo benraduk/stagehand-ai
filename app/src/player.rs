@@ -1,0 +1,142 @@
+//! The preview: one AVPlayer plays the whole edit (every camera, cut exactly as the exporter will
+//! cut it, plus the sound) and each frame is shown as a texture. When the edit changes the player is
+//! handed the new plan and keeps its place.
+
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+
+use crate::engine;
+use crate::native::Player;
+use crate::state::Editor;
+
+pub struct PlayerView {
+    native: Player,
+    pub tex: Option<TextureHandle>,
+    buf: Vec<u8>,
+    last_size: (usize, usize),
+    applied_rev: u64,
+    seeks: u32,
+    pub error: Option<String>,
+    has_plan: bool,
+}
+
+impl PlayerView {
+    pub fn new() -> Self {
+        Self { native: Player::new(), tex: None, buf: Vec::new(), last_size: (0, 0), applied_rev: 0, seeks: 0, error: None, has_plan: false }
+    }
+
+    /// Forget the open project.
+    pub fn close(&mut self) {
+        self.native.pause();
+        self.tex = None;
+        self.applied_rev = 0;
+        self.has_plan = false;
+        self.error = None;
+    }
+
+    pub fn playing(&self) -> bool {
+        self.has_plan && self.native.playing()
+    }
+
+    pub fn pause(&mut self) {
+        self.native.pause();
+    }
+
+    pub fn play(&mut self, ed: &mut Editor) {
+        if !self.has_plan {
+            return;
+        }
+        let out = ed.plan.t_to_out(ed.t as u64) as f64;
+        if out >= ed.out_len() - 80.0 {
+            self.seek(ed, 0.0);
+        }
+        self.native.play();
+    }
+
+    pub fn toggle(&mut self, ed: &mut Editor) {
+        if self.playing() {
+            self.pause();
+        } else {
+            self.play(ed);
+        }
+    }
+
+    /// Move the playhead to timeline time `t` (ms).
+    pub fn seek(&mut self, ed: &mut Editor, t: f64) {
+        let t = t.clamp(0.0, ed.duration());
+        ed.t = t;
+        if self.has_plan {
+            self.native.seek(ed.plan.t_to_out(t as u64) as f64);
+            self.seeks = 90;
+        }
+    }
+
+    /// Hand the player the current edit if it changed. Call once per frame.
+    fn sync(&mut self, ed: &Editor) {
+        if self.applied_rev == ed.plan_rev || ed.in_gesture() {
+            return;
+        }
+        self.applied_rev = ed.plan_rev;
+        if ed.plan.video.is_empty() {
+            self.has_plan = false;
+            self.native.pause();
+            return;
+        }
+        // a half-size render is plenty for the preview and much lighter than the camera's own size
+        let (w, h) = engine::frame_size(&ed.project, 720);
+        let json = engine::plan_json(&ed.project, w, h, engine::out_fps(&ed.project).min(30));
+        match self.native.set_plan(&json, ed.plan.t_to_out(ed.t as u64) as f64) {
+            Ok(()) => {
+                self.has_plan = true;
+                self.error = None;
+                self.seeks = 90;
+            }
+            Err(e) => {
+                self.has_plan = false;
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// Advance playback and produce the frame for this egui frame.
+    pub fn tick(&mut self, ctx: &egui::Context, ed: &mut Editor, size_px: (usize, usize)) {
+        self.sync(ed);
+        if !self.has_plan {
+            return;
+        }
+        let playing = self.native.playing();
+        let out = self.native.time();
+        if playing {
+            if out >= ed.out_len() - 40.0 {
+                if ed.looping {
+                    self.native.seek(0.0);
+                } else {
+                    self.native.pause();
+                    self.native.seek(ed.out_len());
+                }
+            }
+            ed.t = ed.plan.out_to_t(out.max(0.0) as u64) as f64;
+        }
+        let moved = size_px != self.last_size;
+        let want = playing || moved || self.seeks > 0 || self.tex.is_none();
+        if !want {
+            return;
+        }
+        if self.seeks > 0 {
+            self.seeks -= 1;
+        }
+        if self.native.frame(size_px.0, size_px.1, &mut self.buf, moved || self.seeks > 0 || self.tex.is_none()) {
+            let img = ColorImage::from_rgba_unmultiplied([size_px.0, size_px.1], &self.buf);
+            match &mut self.tex {
+                Some(t) if self.last_size == size_px => t.set(img, TextureOptions::LINEAR),
+                _ => self.tex = Some(ctx.load_texture("preview", img, TextureOptions::LINEAR)),
+            }
+            self.last_size = size_px;
+            self.seeks = 0;
+        }
+        if playing || self.seeks > 0 {
+            ctx.request_repaint();
+        } else if self.tex.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+    }
+}

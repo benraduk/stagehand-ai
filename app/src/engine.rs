@@ -1,0 +1,435 @@
+//! The import pipeline (probe, hear every camera, line them up, waveforms, preview stills,
+//! transcript) and the render plan handed to the native player and exporter.
+//! Used by the app and by the headless `Stagehand import` / `Stagehand export` commands.
+
+use crate::native;
+use crate::whisper;
+use stagehand_core::project::{new_id, now_ms, slug, Angle, Project};
+use stagehand_core::store::{self, THUMB_STEP_MS, WAVE_STEP_MS};
+use stagehand_core::sync;
+use stagehand_core::transcript::{Transcript, Word};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+pub fn unique_dir(title: &str) -> PathBuf {
+    let base = store::home();
+    let s = slug(title);
+    let mut i = 1;
+    loop {
+        let name = if i == 1 { format!("{s}.{}", store::EXT) } else { format!("{s}-{i}.{}", store::EXT) };
+        let p = base.join(name);
+        if !p.exists() {
+            return p;
+        }
+        i += 1;
+    }
+}
+
+pub fn default_export_dir() -> String {
+    let h = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    format!("{h}/Movies/Stagehand")
+}
+
+fn file_title(path: &str) -> String {
+    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Camera".into())
+}
+
+fn probe_angle(path: &str, name: String) -> Result<Angle, String> {
+    let pr = native::probe(path).map_err(|e| format!("{}: {e}", file_title(path)))?;
+    Ok(Angle {
+        id: new_id("a"),
+        name,
+        path: path.to_string(),
+        duration_ms: pr.duration_ms,
+        width: pr.width,
+        height: pr.height,
+        fps: pr.fps,
+        has_audio: pr.has_audio,
+        ..Angle::default()
+    })
+}
+
+/// Create the project folder from the camera files and return immediately; call [`run_pipeline`] to fill it.
+pub fn create_project(paths: &[String]) -> Result<(PathBuf, Project), String> {
+    if paths.is_empty() {
+        return Err("choose at least one video".into());
+    }
+    let mut angles = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        let mut a = probe_angle(p, format!("Cam {}", i + 1))?;
+        // a descriptive file name makes a better camera name than "Cam 3"
+        let stem = file_title(p);
+        if stem.len() <= 18 && !stem.chars().all(|c| c.is_ascii_digit()) && !stem.to_lowercase().starts_with("img_") && !stem.to_lowercase().starts_with("c0") {
+            a.name = stem;
+        }
+        angles.push(a);
+    }
+    if !angles.iter().any(|a| a.has_audio) {
+        return Err("none of these videos has an audio track, so they cannot be lined up by sound".into());
+    }
+    let first = file_title(&paths[0]);
+    let title = if paths.len() == 1 { first.replace(['_', '-'], " ") } else { format!("{} + {}", first.replace(['_', '-'], " "), paths.len() - 1) };
+    let dir = unique_dir(&title);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut proj = Project { id: new_id("p"), title, created_ms: now_ms(), audio: angles.iter().position(|a| a.has_audio).unwrap_or(0), angles, ..Project::default() };
+    proj.export.dir = default_export_dir();
+    store::save_project(&dir, &proj)?;
+    Ok((dir, proj))
+}
+
+/// 20 ms loudness bins: dBFS -60..0 mapped to 0..255.
+pub fn wave_of(pcm: &[f32]) -> Vec<u8> {
+    let bin = (16 * WAVE_STEP_MS) as usize;
+    pcm.chunks(bin)
+        .map(|c| {
+            let ms = c.iter().map(|x| x * x).sum::<f32>() / c.len().max(1) as f32;
+            let db = 10.0 * ms.max(1e-9).log10();
+            (((db + 60.0) / 60.0).clamp(0.0, 1.0) * 255.0) as u8
+        })
+        .collect()
+}
+
+pub struct ImportOpts {
+    pub model: String,
+    pub language: String,
+    /// false: skip speech recognition (the editor still works, Claude just has no transcript)
+    pub transcribe: bool,
+}
+
+struct Heard {
+    wave: Vec<u8>,
+    prep: Vec<f32>,
+    pcm: Option<Vec<f32>>,
+}
+
+/// Hear every angle in `which` in parallel: waveform, the 4 kHz signal sync needs, and (for `keep_pcm`) the full audio.
+fn hear(dir: &Path, proj: &Project, which: &[usize], keep_pcm: Option<usize>, ev: &(dyn Fn(&str, f64) + Sync), cancel: &AtomicBool) -> Result<Vec<(usize, Heard)>, String> {
+    let done = Mutex::new(vec![0.0f64; proj.angles.len()]);
+    let out = Mutex::new(Vec::new());
+    let err: Mutex<Option<String>> = Mutex::new(None);
+    std::thread::scope(|sc| {
+        for &i in which {
+            let (done, out, err) = (&done, &out, &err);
+            let a = &proj.angles[i];
+            sc.spawn(move || {
+                if !a.has_audio {
+                    return;
+                }
+                let r = native::decode_audio(&a.path, &|p| {
+                    let mut d = done.lock().unwrap();
+                    d[i] = p;
+                    let avg = which.iter().map(|&k| d[k]).sum::<f64>() / which.len() as f64;
+                    drop(d);
+                    ev("audio", avg);
+                    cancel.load(Ordering::Relaxed)
+                });
+                match r {
+                    Ok(pcm) => {
+                        let wave = wave_of(&pcm);
+                        let _ = store::save_wave(dir, &a.id, &wave);
+                        let prep = sync::prepare(&pcm);
+                        out.lock().unwrap().push((i, Heard { wave, prep, pcm: if keep_pcm == Some(i) { Some(pcm) } else { None } }));
+                    }
+                    Err(e) => *err.lock().unwrap() = Some(format!("{}: {e}", a.name)),
+                }
+            });
+        }
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+    if let Some(e) = err.into_inner().unwrap() {
+        return Err(e);
+    }
+    Ok(out.into_inner().unwrap())
+}
+
+/// Line the `targets` up against the angles that are already placed. Returns the offsets found.
+fn line_up(proj: &mut Project, heard: &[(usize, Heard)], targets: &[usize], placed: &[usize]) {
+    let prep = |i: usize| heard.iter().find(|h| h.0 == i).map(|h| &h.1.prep);
+    for &t in targets {
+        let Some(tp) = prep(t) else { continue };
+        let mut best: Option<(i64, f32, usize)> = None;
+        for &r in placed.iter().filter(|&&r| r != t) {
+            let Some(rp) = prep(r) else { continue };
+            if let Some(m) = sync::estimate(rp, tp) {
+                let off = proj.angles[r].offset_ms + m.offset_ms;
+                if best.map_or(true, |b| m.score > b.1) {
+                    best = Some((off, m.score, r));
+                }
+                if m.score >= sync::GOOD_SCORE {
+                    break;
+                }
+            }
+        }
+        if let Some((off, score, _)) = best {
+            proj.angles[t].offset_ms = off;
+            proj.angles[t].sync_score = score;
+            proj.angles[t].sync_manual = false;
+        }
+    }
+}
+
+/// Everything after creating the project: hear and line up the cameras, build previews, transcribe.
+/// Emits `import-progress` events (`audio`, `sync`, `previews`, `model`, `transcribe`, `ready`, `done`).
+pub fn run_pipeline(dir: &Path, opts: &ImportOpts, emit: &Emit, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    let mut proj = store::load_project(dir)?;
+    let dstr = dir.to_string_lossy().to_string();
+    let ev = |stage: &str, pct: f64| emit("import-progress", json!({"dir": dstr, "stage": stage, "pct": pct}));
+    let all: Vec<usize> = (0..proj.angles.len()).collect();
+
+    // preview stills for every camera, alongside everything else
+    let thumbs = {
+        let (proj, dir, emit, cancel, dstr) = (proj.clone(), dir.to_path_buf(), emit.clone(), cancel.clone(), dstr.clone());
+        std::thread::spawn(move || {
+            let share = Mutex::new(vec![0.0f64; proj.angles.len()]);
+            std::thread::scope(|sc| {
+                for (i, a) in proj.angles.iter().enumerate() {
+                    let (share, emit, cancel, dstr, dir) = (&share, &emit, &cancel, &dstr, &dir);
+                    sc.spawn(move || {
+                        let d = dir.join("thumbs").join(&a.id);
+                        let _ = native::thumbs(&a.path, THUMB_STEP_MS as i32, 144, &d.to_string_lossy(), &|p| {
+                            let mut s = share.lock().unwrap();
+                            s[i] = p;
+                            let avg = s.iter().sum::<f64>() / s.len() as f64;
+                            drop(s);
+                            emit("import-progress", json!({"dir": dstr, "stage": "previews", "pct": avg}));
+                            cancel.load(Ordering::Relaxed)
+                        });
+                    });
+                }
+            });
+            emit("import-progress", json!({"dir": dstr, "stage": "previews", "pct": 100.0}));
+        })
+    };
+
+    ev("audio", 0.0);
+    let master = proj.audio.min(proj.angles.len() - 1);
+    let heard = hear(dir, &proj, &all, if opts.transcribe { Some(master) } else { None }, &|s, p| ev(s, p), cancel)?;
+
+    ev("sync", 0.0);
+    let placed: Vec<usize> = all.iter().copied().filter(|&i| heard.iter().any(|h| h.0 == i)).take(1).collect();
+    let targets: Vec<usize> = all.iter().copied().filter(|i| !placed.contains(i)).collect();
+    // the first angle with sound is the reference; every other angle is matched against it (or, if that is weak, against the others already placed)
+    let mut placed_now = placed.clone();
+    for t in targets {
+        line_up(&mut proj, &heard, &[t], &placed_now);
+        placed_now.push(t);
+    }
+    // an angle without sound cannot be matched: it stays at 0 and is flagged by its zero score
+    let shift = proj.rebase();
+    proj.reset_edit(0);
+    store::save_project(dir, &proj)?;
+    ev("sync", 100.0);
+    ev("ready", 100.0);
+
+    if opts.transcribe {
+        if let Some(pcm) = heard.iter().find(|h| h.0 == master).and_then(|h| h.1.pcm.as_ref()) {
+            let off = proj.angles[master].offset_ms.max(0) as u32;
+            ev("model", 0.0);
+            let model_file = whisper::ensure_model(&opts.model, &|p| ev("model", p))?;
+            ev("transcribe", 0.0);
+            let (emit2, dstr2) = (emit.clone(), dstr.clone());
+            let words: Vec<Word> = whisper::transcribe(&model_file, &opts.model, &opts.language, pcm, move |p| {
+                emit2("import-progress", json!({"dir": dstr2, "stage": "transcribe", "pct": p as f64}));
+            })?;
+            let words = words.into_iter().map(|Word(t, a, b)| Word(t, a + off, b + off)).collect();
+            store::save_transcript(dir, &Transcript { model: opts.model.clone(), words })?;
+            let mut p2 = store::load_project(dir).unwrap_or(proj.clone());
+            p2.transcribed = true;
+            p2.model = opts.model.clone();
+            store::save_project(dir, &p2)?;
+            ev("transcribed", 100.0);
+        }
+    }
+    let _ = (thumbs.join(), shift);
+    ev("done", 100.0);
+    Ok(())
+}
+
+/// Add camera files to an open project and line them up with what is already there.
+/// Returns how far the timeline moved (a new camera that started earliest shifts everything later).
+pub fn add_angles(dir: &Path, paths: &[String], emit: &Emit, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    let mut proj = store::load_project(dir)?;
+    let dstr = dir.to_string_lossy().to_string();
+    let ev = |stage: &str, pct: f64| emit("import-progress", json!({"dir": dstr, "stage": stage, "pct": pct}));
+    let first_new = proj.angles.len();
+    for (k, p) in paths.iter().enumerate() {
+        let mut a = probe_angle(p, format!("Cam {}", first_new + k + 1))?;
+        let stem = file_title(p);
+        if stem.len() <= 18 && !stem.chars().all(|c| c.is_ascii_digit()) {
+            a.name = stem;
+        }
+        proj.angles.push(a);
+    }
+    store::save_project(dir, &proj)?;
+    let news: Vec<usize> = (first_new..proj.angles.len()).collect();
+    let placed: Vec<usize> = (0..first_new).filter(|&i| proj.angles[i].has_audio).collect();
+    let needed: Vec<usize> = placed.iter().take(3).copied().chain(news.iter().copied()).collect();
+    ev("audio", 0.0);
+    let heard = hear(dir, &proj, &needed, None, &|s, p| ev(s, p), cancel)?;
+    ev("sync", 0.0);
+    let mut placed_now: Vec<usize> = placed.iter().take(3).copied().collect();
+    for &t in &news {
+        line_up(&mut proj, &heard, &[t], &placed_now);
+        placed_now.push(t);
+    }
+    let shift = proj.rebase();
+    if shift != 0 {
+        shift_transcript(dir, shift);
+    }
+    proj.normalize();
+    store::save_project(dir, &proj)?;
+    for &i in &news {
+        let a = proj.angles[i].clone();
+        let (emit2, dstr2, cancel2) = (emit.clone(), dstr.clone(), cancel.clone());
+        let d = dir.join("thumbs").join(&a.id);
+        std::thread::spawn(move || {
+            let _ = native::thumbs(&a.path, THUMB_STEP_MS as i32, 144, &d.to_string_lossy(), &|p| {
+                emit2("import-progress", json!({"dir": dstr2, "stage": "previews", "pct": p}));
+                cancel2.load(Ordering::Relaxed)
+            });
+            emit2("import-progress", json!({"dir": dstr2, "stage": "previews", "pct": 100.0}));
+        });
+    }
+    ev("synced", 100.0);
+    Ok(())
+}
+
+/// Line the project's cameras up again (those not set by hand), keeping the edit.
+pub fn resync(dir: &Path, emit: &Emit, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    let mut proj = store::load_project(dir)?;
+    let dstr = dir.to_string_lossy().to_string();
+    let ev = |stage: &str, pct: f64| emit("import-progress", json!({"dir": dstr, "stage": stage, "pct": pct}));
+    let all: Vec<usize> = (0..proj.angles.len()).collect();
+    ev("audio", 0.0);
+    let heard = hear(dir, &proj, &all, None, &|s, p| ev(s, p), cancel)?;
+    ev("sync", 0.0);
+    let Some(&reference) = all.iter().find(|&&i| heard.iter().any(|h| h.0 == i)) else { return Err("no camera has sound".into()) };
+    let mut placed = vec![reference];
+    for &t in &all {
+        if t == reference {
+            continue;
+        }
+        if !proj.angles[t].sync_manual {
+            line_up(&mut proj, &heard, &[t], &placed);
+        }
+        placed.push(t);
+    }
+    let shift = proj.rebase();
+    if shift != 0 {
+        shift_transcript(dir, shift);
+    }
+    proj.normalize();
+    store::save_project(dir, &proj)?;
+    ev("synced", 100.0);
+    Ok(())
+}
+
+fn shift_transcript(dir: &Path, shift: i64) {
+    if let Ok(mut t) = store::load_transcript(dir) {
+        for w in &mut t.words {
+            w.1 = (w.1 as i64 + shift).max(0) as u32;
+            w.2 = (w.2 as i64 + shift).max(0) as u32;
+        }
+        let _ = store::save_transcript(dir, &t);
+    }
+}
+
+/// Re-run only the speech recognition (after the user skipped it, or to change the model).
+pub fn transcribe_project(dir: &Path, model: &str, emit: &Emit) -> Result<(), String> {
+    let proj = store::load_project(dir)?;
+    let dstr = dir.to_string_lossy().to_string();
+    let ev = |stage: &str, pct: f64| emit("import-progress", json!({"dir": dstr, "stage": stage, "pct": pct}));
+    let master = proj.audio.min(proj.angles.len().saturating_sub(1));
+    let a = proj.angles.get(master).ok_or("no cameras")?;
+    ev("audio", 0.0);
+    let pcm = native::decode_audio(&a.path, &|p| {
+        ev("audio", p);
+        false
+    })?;
+    ev("model", 0.0);
+    let model_file = whisper::ensure_model(model, &|p| ev("model", p))?;
+    ev("transcribe", 0.0);
+    let (emit2, dstr2) = (emit.clone(), dstr.clone());
+    let words = whisper::transcribe(&model_file, model, "en", &pcm, move |p| {
+        emit2("import-progress", json!({"dir": dstr2, "stage": "transcribe", "pct": p as f64}));
+    })?;
+    let off = a.offset_ms.max(0) as u32;
+    let words = words.into_iter().map(|Word(t, a, b)| Word(t, a + off, b + off)).collect();
+    store::save_transcript(dir, &Transcript { model: model.to_string(), words })?;
+    let mut p2 = store::load_project(dir)?;
+    p2.transcribed = true;
+    p2.model = model.to_string();
+    store::save_project(dir, &p2)?;
+    ev("transcribed", 100.0);
+    Ok(())
+}
+
+// ───────── playback and export
+
+/// Output frame size for the first camera's aspect ratio at `height` pixels (0: the camera's own size).
+pub fn frame_size(proj: &Project, height: u32) -> (u32, u32) {
+    let a = proj.angles.first();
+    let (aw, ah) = a.map_or((16, 9), |a| (a.width.max(2), a.height.max(2)));
+    if height == 0 {
+        return (aw & !1, ah & !1);
+    }
+    let w = ((height as f64) * aw as f64 / ah as f64).round() as u32;
+    (w & !1, height & !1)
+}
+
+/// The nearest standard frame rate of the fastest camera, so no camera is slowed down.
+pub fn out_fps(proj: &Project) -> u32 {
+    let max = proj.angles.iter().map(|a| a.fps).fold(0.0f32, f32::max);
+    [24u32, 25, 30, 50, 60].iter().copied().min_by_key(|&s| ((s as f32 - max).abs() * 100.0) as i64).unwrap_or(30)
+}
+
+/// The JSON the native layer builds its composition from.
+pub fn plan_json(proj: &Project, width: u32, height: u32, fps: u32) -> String {
+    let plan = proj.plan();
+    let seg = |s: &stagehand_core::project::PlanSeg| json!({"out": s.out_ms, "src": s.src_ms, "len": s.len_ms, "angle": s.angle});
+    json!({
+        "angles": proj.angles.iter().map(|a| json!({"path": a.path})).collect::<Vec<_>>(),
+        "video": plan.video.iter().map(seg).collect::<Vec<_>>(),
+        "audio": plan.audio.iter().map(seg).collect::<Vec<_>>(),
+        "outLen": plan.out_len,
+        "width": width,
+        "height": height,
+        "fps": fps,
+    })
+    .to_string()
+}
+
+fn unique_file(dir: &Path, stem: &str) -> PathBuf {
+    let mut i = 1;
+    loop {
+        let name = if i == 1 { format!("{stem}.mp4") } else { format!("{stem} {i}.mp4") };
+        let p = dir.join(name);
+        if !p.exists() {
+            return p;
+        }
+        i += 1;
+    }
+}
+
+/// Render the edit to an MP4. Returns the output path.
+pub fn export_edit(proj: &Project, progress: &(dyn Fn(f64) -> bool + Sync)) -> Result<String, String> {
+    if proj.segs.is_empty() {
+        return Err("the edit is empty".into());
+    }
+    let out_dir = if proj.export.dir.is_empty() { default_export_dir() } else { proj.export.dir.clone() };
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create {out_dir}: {e}"))?;
+    let h: u32 = match proj.export.size.as_str() {
+        "source" => 0,
+        s => s.parse().unwrap_or(1080),
+    };
+    let (w, h) = frame_size(proj, h);
+    let file = unique_file(Path::new(&out_dir), &slug(&proj.title));
+    native::export(&plan_json(proj, w, h, out_fps(proj)), &file.to_string_lossy(), &proj.export.codec, progress)?;
+    Ok(file.to_string_lossy().into_owned())
+}

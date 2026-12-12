@@ -1,0 +1,418 @@
+//! The right-hand panel: Edit (shot, auto-cut, tighten), Sync (line-up and nudging) and Export.
+
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Rect, Sense, Stroke, Ui};
+
+use crate::app::App;
+use crate::editor::{fmt, wrap_lines};
+use crate::engine;
+use crate::home::ellipsize;
+use crate::state::Tab;
+use crate::theme::*;
+use stagehand_core::project::letter;
+use stagehand_core::sync::GOOD_SCORE;
+
+impl App {
+    pub fn inspector_ui(&mut self, ctx: &egui::Context, ui: &mut Ui, rect: Rect) {
+        fill(ui, rect, 0, PANEL);
+        ui.painter().vline(rect.left() + 0.5, rect.y_range(), Stroke::new(1.0, LINE));
+        // tabs
+        let tab = self.ed.as_ref().unwrap().tab;
+        let cur = match tab {
+            Tab::Edit => 0,
+            Tab::Sync => 1,
+            Tab::Export => 2,
+        };
+        let pad = 16.0;
+        let head = Rect::from_min_size(rect.min, vec2(rect.width(), 52.0));
+        ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, LINE));
+        let opts = ["Edit", "Sync", "Export"];
+        let tw = (rect.width() - pad * 2.0 - 2.0) / 3.0;
+        let pad_x = (tw - text_w(ui, "Export", font(13.0))) / 2.0;
+        if let Some(i) = seg(ui, Id::new("tabs"), pos2(rect.left() + pad, head.center().y - 15.0), &opts, cur, pad_x, 30.0, 13.0) {
+            self.ed.as_mut().unwrap().tab = [Tab::Edit, Tab::Sync, Tab::Export][i];
+        }
+        let body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom()), rect.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+            let top0 = ui.cursor().min.y;
+            let x = body.left() + pad;
+            let w = body.width() - pad * 2.0;
+            let y = match tab {
+                Tab::Edit => self.tab_edit(ctx, ui, x, top0 + 18.0, w),
+                Tab::Sync => self.tab_sync(ctx, ui, x, top0 + 18.0, w),
+                Tab::Export => self.tab_export(ctx, ui, x, top0 + 18.0, w),
+            };
+            ui.allocate_rect(Rect::from_min_max(pos2(body.left(), top0), pos2(body.right(), y + 24.0)), Sense::hover());
+        });
+    }
+
+    fn tab_edit(&mut self, ctx: &egui::Context, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        let _ = ctx;
+        // ── selected shot
+        section_title(ui, pos2(x, y), "Selected shot");
+        y += 22.0;
+        let (sel, n_angles) = {
+            let ed = self.ed.as_ref().unwrap();
+            (ed.sel_seg(), ed.project.angles.len())
+        };
+        match sel {
+            Some(s) => {
+                let idx = self.ed.as_ref().unwrap().sel.unwrap();
+                label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &format!("{} – {}  ·  {:.1}s", fmt(s.start_ms as f64, true), fmt(s.end_ms as f64, true), s.len() as f64 / 1000.0), mono(12.0), LABEL);
+                y += 26.0;
+                // camera buttons
+                let bw = ((w - 6.0 * (n_angles.min(5) as f32 - 1.0)) / n_angles.min(5) as f32).max(40.0);
+                let mut set: Option<usize> = None;
+                for k in 0..n_angles {
+                    let (col, row) = (k % 5, k / 5);
+                    let r = Rect::from_min_size(pos2(x + col as f32 * (bw + 6.0), y + row as f32 * 38.0), vec2(bw, 32.0));
+                    let on = s.angle == k;
+                    let resp = ui.interact(r, Id::new(("shot_cam", k)), Sense::click());
+                    fill(ui, r, 8, if on { alpha(angle_color(k), 0.25) } else if resp.hovered() { RAISE } else { PANEL2 });
+                    border(ui, r, 8, if on { angle_color(k) } else { LINE });
+                    let b = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(18.0, 16.0));
+                    fill(ui, b, 4, angle_color(k));
+                    label(ui, b.center(), Align2::CENTER_CENTER, &letter(k), bold(10.5), hex(0x1b1a19));
+                    let nm = ellipsize(ui, &self.ed.as_ref().unwrap().project.angles[k].name, font(11.5), r.width() - 34.0);
+                    label(ui, pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, &nm, font(11.5), if on { TEXT } else { LABEL });
+                    if resp.clicked() {
+                        set = Some(k);
+                    }
+                }
+                y += ((n_angles + 4) / 5) as f32 * 38.0 + 4.0;
+                if let Some(k) = set {
+                    let ed = self.ed.as_mut().unwrap();
+                    ed.commit(|p| {
+                        if let Some(sg) = p.segs.get_mut(idx) {
+                            sg.angle = k;
+                        }
+                        p.merge_adjacent();
+                    });
+                }
+                // actions
+                let sw = pill_size(ui, "Split at playhead", true).x;
+                let r = Rect::from_min_size(pos2(x, y), vec2(sw, 28.0));
+                if pill(ui, Id::new("i_split"), r, "Split at playhead", false, true, true).clicked() {
+                    self.split_here();
+                }
+                let dw = pill_size(ui, "Delete shot", true).x;
+                let r2 = Rect::from_min_size(pos2(r.right() + 8.0, y), vec2(dw, 28.0));
+                if pill(ui, Id::new("i_del"), r2, "Delete shot", false, true, true).clicked() {
+                    self.delete_selected();
+                }
+                y += 28.0 + 6.0;
+                label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Delete closes the gap. ⌘Z brings it back.", font(11.5), MUTED);
+                y += 22.0;
+            }
+            None => {
+                label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Click a shot in the timeline.", font(12.5), MUTED);
+                y += 28.0;
+            }
+        }
+        y += 14.0;
+        ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
+        y += 18.0;
+
+        // ── auto-cut
+        section_title(ui, pos2(x, y), "Auto-cut");
+        y += 22.0;
+        for l in wrap_lines(ui, "Rotates through your cameras, cutting on sentence starts. A quick first pass; ask Claude to direct it for a better one.", font(12.0), w, 4) {
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), MUTED);
+            y += 17.0;
+        }
+        y += 8.0;
+        let (mut mn, mut mx) = {
+            let ed = self.ed.as_ref().unwrap();
+            (ed.min_shot_s, ed.max_shot_s)
+        };
+        y = slider_row(ui, "Shortest shot", &format!("{mn:.1}s"), x, y, w, &mut mn, 1.5, 12.0, 0.5, "sl_min");
+        y = slider_row(ui, "Longest shot", &format!("{mx:.1}s"), x, y, w, &mut mx, 3.0, 30.0, 0.5, "sl_max");
+        {
+            let ed = self.ed.as_mut().unwrap();
+            ed.min_shot_s = mn;
+            ed.max_shot_s = mx.max(mn + 1.0);
+        }
+        y += 4.0;
+        let multi = n_angles > 1;
+        let bw = text_w(ui, "Auto-cut", bold(13.0)) + 30.0 + 25.0;
+        let b = Rect::from_min_size(pos2(x, y), vec2(bw, 34.0));
+        if primary(ui, Id::new("i_auto"), b, "Auto-cut", Some(&self.icons), "wand").clicked() {
+            if multi {
+                self.run_autocut();
+            } else {
+                self.toast("Add a second camera to cut between");
+            }
+        }
+        y += 34.0 + 16.0;
+        ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
+        y += 18.0;
+
+        // ── tighten
+        section_title(ui, pos2(x, y), "Tighten");
+        y += 22.0;
+        let mut sl = self.ed.as_ref().unwrap().silence_ms;
+        y = slider_row(ui, "Shortest pause to cut", &format!("{:.1}s", sl / 1000.0), x, y, w, &mut sl, 400.0, 2500.0, 100.0, "sl_sil");
+        self.ed.as_mut().unwrap().silence_ms = sl;
+        let sw = text_w(ui, "Remove silences", font(13.0)) + 28.0;
+        let r = Rect::from_min_size(pos2(x, y + 4.0), vec2(sw, 32.0));
+        if pill(ui, Id::new("i_sil"), r, "Remove silences", false, false, true).clicked() {
+            self.run_silences();
+        }
+        y += 36.0 + 18.0;
+        ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
+        y += 18.0;
+
+        // ── claude
+        section_title(ui, pos2(x, y), "Claude");
+        y += 22.0;
+        let transcribed = self.ed.as_ref().unwrap().project.transcribed;
+        let busy = self.ed.as_ref().unwrap().transcribing.is_some();
+        let msg = if transcribed {
+            "Connected cameras, a transcript and stills: Claude can read the show, see each camera and cut it. Say: “Edit my open Stagehand project.”"
+        } else if busy {
+            "The transcript is being made. Claude needs it to follow who is talking."
+        } else {
+            "No transcript yet. Claude reads the show through it, so make one first."
+        };
+        for l in wrap_lines(ui, msg, font(12.0), w, 6) {
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), MUTED);
+            y += 17.0;
+        }
+        y += 8.0;
+        if !transcribed && !busy {
+            let tw = text_w(ui, "Make transcript", font(13.0)) + 28.0;
+            let r = Rect::from_min_size(pos2(x, y), vec2(tw, 32.0));
+            if pill(ui, Id::new("i_trans"), r, "Make transcript", false, false, true).clicked() {
+                self.transcribe_now(ctx);
+            }
+            y += 40.0;
+        }
+        let cw = text_w(ui, "Connect Claude…", font(13.0)) + 28.0;
+        let r = Rect::from_min_size(pos2(x, y), vec2(cw, 32.0));
+        if pill(ui, Id::new("i_conn"), r, "Connect Claude…", false, false, true).clicked() {
+            self.modal = crate::app::Modal::Connect { result: None, mcp_path: App::mcp_path(), mcp_exists: std::path::Path::new(&App::mcp_path()).exists() };
+        }
+        y + 32.0
+    }
+
+    fn tab_sync(&mut self, ctx: &egui::Context, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        section_title(ui, pos2(x, y), "Camera sync");
+        y += 22.0;
+        for l in wrap_lines(ui, "Cameras are lined up by listening for the same sound in each file. If one looks off, nudge it by eye against the waveform in the timeline.", font(12.0), w, 5) {
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), MUTED);
+            y += 17.0;
+        }
+        y += 8.0;
+        let busy = self.ed.as_ref().unwrap().syncing.is_some();
+        let bw = text_w(ui, if busy { "Lining up…" } else { "Re-sync by sound" }, bold(13.0)) + 30.0 + 25.0;
+        let b = Rect::from_min_size(pos2(x, y), vec2(bw, 34.0));
+        if primary(ui, Id::new("s_resync"), b, if busy { "Lining up…" } else { "Re-sync by sound" }, Some(&self.icons), "sync").clicked() && !busy {
+            self.resync(ctx);
+        }
+        y += 34.0 + 18.0;
+
+        let n = self.ed.as_ref().unwrap().project.angles.len();
+        let frame_ms = {
+            let ed = self.ed.as_ref().unwrap();
+            let fps = ed.project.angles.iter().map(|a| a.fps).fold(0.0f32, f32::max).max(1.0);
+            (1000.0 / fps as f64).round() as i64
+        };
+        let mut nudge: Option<(usize, i64)> = None;
+        let mut clear_manual: Option<usize> = None;
+        for i in 0..n {
+            let (name, off, score, manual, has_audio, first) = {
+                let a = &self.ed.as_ref().unwrap().project.angles[i];
+                (a.name.clone(), a.offset_ms, a.sync_score, a.sync_manual, a.has_audio, i == 0)
+            };
+            let card = Rect::from_min_size(pos2(x, y), vec2(w, 108.0));
+            fill(ui, card, 12, PANEL2);
+            border(ui, card, 12, LINE);
+            let b = Rect::from_min_size(card.min + vec2(12.0, 12.0), vec2(22.0, 20.0));
+            fill(ui, b, 6, angle_color(i));
+            label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), hex(0x1b1a19));
+            let nm = ellipsize(ui, &name, bold(13.0), w - 150.0);
+            label(ui, pos2(b.right() + 10.0, b.center().y), Align2::LEFT_CENTER, &nm, bold(13.0), TEXT);
+            let (st, col) = if !has_audio {
+                ("no audio".to_string(), hex(0xe6a24d))
+            } else if manual {
+                ("by hand".to_string(), MUTED)
+            } else if first && score == 0.0 {
+                ("reference".to_string(), MUTED)
+            } else if score >= GOOD_SCORE {
+                (format!("strong match ({score:.0})"), OK)
+            } else {
+                (format!("weak match ({score:.1})"), hex(0xe6a24d))
+            };
+            label(ui, pos2(card.right() - 12.0, b.center().y), Align2::RIGHT_CENTER, &st, font(11.5), col);
+            label(ui, pos2(card.left() + 14.0, card.top() + 54.0), Align2::LEFT_CENTER, &format!("Starts {:+.3}s on the timeline", off as f64 / 1000.0), mono(12.0), LABEL);
+            // nudge buttons
+            let labels = [("−100ms", -100i64), (&*format!("−1f"), -frame_ms), (&*format!("+1f"), frame_ms), ("+100ms", 100)];
+            let bw = (w - 24.0 - 3.0 * 6.0) / 4.0;
+            for (j, (lab, d)) in labels.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(card.left() + 12.0 + j as f32 * (bw + 6.0), card.bottom() - 12.0 - 28.0), vec2(bw, 28.0));
+                if pill(ui, Id::new(("nudge", i, j)), r, lab, false, true, true).clicked() {
+                    nudge = Some((i, *d));
+                }
+            }
+            if manual {
+                let r = Rect::from_min_size(pos2(card.right() - 12.0 - 70.0, card.top() + 44.0), vec2(70.0, 20.0));
+                let resp = ui.interact(r, Id::new(("unmanual", i)), Sense::click());
+                label(ui, r.center(), Align2::CENTER_CENTER, "Auto again", font(11.0), if resp.hovered() { ACCENT2 } else { MUTED });
+                if resp.clicked() {
+                    clear_manual = Some(i);
+                }
+            }
+            y += 108.0 + 10.0;
+        }
+        if let Some((i, d)) = nudge {
+            self.nudge_camera(i, d);
+        }
+        if let Some(i) = clear_manual {
+            self.ed.as_mut().unwrap().commit(|p| p.angles[i].sync_manual = false);
+            self.resync(ctx);
+        }
+        y += 6.0;
+        section_title(ui, pos2(x, y), "Sound");
+        y += 22.0;
+        let audio = self.ed.as_ref().unwrap().project.audio;
+        let name = self.ed.as_ref().unwrap().project.angles[audio].name.clone();
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &format!("The edit uses the microphone of {} {}.", letter(audio), name), font(12.0), LABEL);
+        y += 22.0;
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Change it with the speaker button on a camera.", font(11.5), MUTED);
+        y + 24.0
+    }
+
+    /// Move a camera on the timeline by `delta` ms and remember it was set by hand.
+    pub fn nudge_camera(&mut self, i: usize, delta: i64) {
+        let Some(ed) = &mut self.ed else { return };
+        let mut shift = 0i64;
+        ed.commit(|p| {
+            p.angles[i].offset_ms += delta;
+            p.angles[i].sync_manual = true;
+            shift = p.rebase();
+        });
+        if shift != 0 {
+            let words: Vec<_> = ed.words.iter().map(|w| stagehand_core::transcript::Word(w.0.clone(), (w.1 as i64 + shift).max(0) as u32, (w.2 as i64 + shift).max(0) as u32)).collect();
+            ed.set_words(words);
+            ed.t = (ed.t + shift as f64).max(0.0);
+            let _ = stagehand_core::store::save_transcript(&ed.dir, &stagehand_core::transcript::Transcript { model: ed.project.model.clone(), words: ed.words.clone() });
+        }
+    }
+
+    fn tab_export(&mut self, ctx: &egui::Context, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        let _ = ctx;
+        let (size, codec, dir, shots, out_len, src_dim, st) = {
+            let ed = self.ed.as_ref().unwrap();
+            let (fw, fh) = engine::frame_size(&ed.project, 0);
+            (ed.project.export.size.clone(), ed.project.export.codec.clone(), ed.project.export.dir.clone(), ed.project.segs.len(), ed.out_len(), (fw, fh), ed.export.clone())
+        };
+        section_title(ui, pos2(x, y), "Export");
+        y += 22.0;
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &format!("{} · {} shot{} · all cameras mixed into one video", fmt(out_len, false), shots, if shots == 1 { "" } else { "s" }), font(12.0), LABEL);
+        y += 32.0;
+
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Size", font(12.5), MUTED);
+        y += 22.0;
+        let sizes = ["Source", "4K", "1080p", "720p"];
+        let cur = match size.as_str() {
+            "source" => 0,
+            "2160" => 1,
+            "720" => 3,
+            _ => 2,
+        };
+        let sw = (w - 2.0) / 4.0;
+        let pad = (sw - text_w(ui, "1080p", font(13.0))) / 2.0;
+        if let Some(i) = seg(ui, Id::new("exp_size"), pos2(x, y), &sizes, cur, pad.max(4.0), 30.0, 13.0) {
+            let v = ["source", "2160", "1080", "720"][i].to_string();
+            self.ed.as_mut().unwrap().commit(|p| p.export.size = v);
+        }
+        y += 38.0;
+        let (ow, oh) = match size.as_str() {
+            "source" => src_dim,
+            s => engine::frame_size(&self.ed.as_ref().unwrap().project, s.parse().unwrap_or(1080)),
+        };
+        label(ui, pos2(x, y + 6.0), Align2::LEFT_CENTER, &format!("{ow} × {oh}, {} fps", engine::out_fps(&self.ed.as_ref().unwrap().project)), font(11.5), MUTED);
+        y += 28.0;
+
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Format", font(12.5), MUTED);
+        y += 22.0;
+        let curc = if codec == "hevc" { 1 } else { 0 };
+        if let Some(i) = seg(ui, Id::new("exp_codec"), pos2(x, y), &["H.264 (compatible)", "HEVC (smaller)"], curc, 14.0, 30.0, 13.0) {
+            let v = ["h264", "hevc"][i].to_string();
+            self.ed.as_mut().unwrap().commit(|p| p.export.codec = v);
+        }
+        y += 44.0;
+
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Save to", font(12.5), MUTED);
+        y += 22.0;
+        let shown = ellipsize(ui, &dir.replace(&std::env::var("HOME").unwrap_or_default(), "~"), font(12.0), w - 100.0);
+        let fr = Rect::from_min_size(pos2(x, y), vec2(w - 84.0, 30.0));
+        fill(ui, fr, 7, BG);
+        border(ui, fr, 7, LINE);
+        label(ui, pos2(fr.left() + 10.0, fr.center().y), Align2::LEFT_CENTER, &shown, font(12.0), LABEL);
+        let cr = Rect::from_min_size(pos2(fr.right() + 6.0, y), vec2(78.0, 30.0));
+        if pill(ui, Id::new("exp_dir"), cr, "Change…", false, true, true).clicked() {
+            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                let v = p.to_string_lossy().into_owned();
+                self.ed.as_mut().unwrap().commit(|pr| pr.export.dir = v);
+            }
+        }
+        y += 48.0;
+
+        if st.running {
+            let bar = Rect::from_min_size(pos2(x, y), vec2(w, 8.0));
+            fill(ui, bar, 4, LINE2);
+            fill(ui, Rect::from_min_size(bar.min, vec2(bar.width() * (st.pct / 100.0).clamp(0.0, 1.0), 8.0)), 4, ACCENT);
+            label(ui, pos2(x, y + 24.0), Align2::LEFT_CENTER, &format!("Rendering… {}%", st.pct.round() as i32), font(12.5), LABEL);
+            let cw = text_w(ui, "Cancel", font(13.0)) + 28.0;
+            let cr = Rect::from_min_size(pos2(x + w - cw, y + 12.0), vec2(cw, 28.0));
+            if pill(ui, Id::new("exp_cancel"), cr, "Cancel", false, true, true).clicked() {
+                self.cancel_export.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            y += 56.0;
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else {
+            let b = Rect::from_min_size(pos2(x, y), vec2(w, 40.0));
+            if primary(ui, Id::new("exp_go"), b, "Export video  ⌘E", Some(&self.icons), "upload").clicked() {
+                self.pending_export = true;
+            }
+            y += 40.0 + 14.0;
+        }
+        if let Some(e) = &st.error {
+            for l in wrap_lines(ui, &format!("Export failed: {e}"), font(12.0), w, 4) {
+                label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), DANGER);
+                y += 17.0;
+            }
+        }
+        if let Some(p) = &st.path {
+            y += 4.0;
+            let name = std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            self.icons.paint(ui, "check", Rect::from_min_size(pos2(x, y + 1.0), vec2(14.0, 14.0)), OK);
+            label(ui, pos2(x + 22.0, y + 8.0), Align2::LEFT_CENTER, &ellipsize(ui, &name, font(12.5), w - 30.0), font(12.5), TEXT);
+            y += 28.0;
+            let rw = text_w(ui, "Show in Finder", font(13.0)) + 28.0;
+            let r = Rect::from_min_size(pos2(x, y), vec2(rw, 30.0));
+            if pill(ui, Id::new("exp_reveal"), r, "Show in Finder", false, true, true).clicked() {
+                let _ = std::process::Command::new("open").arg("-R").arg(p).spawn();
+            }
+            let pw = text_w(ui, "Open", font(13.0)) + 28.0;
+            let r2 = Rect::from_min_size(pos2(r.right() + 8.0, y), vec2(pw, 30.0));
+            if pill(ui, Id::new("exp_open"), r2, "Open", false, true, true).clicked() {
+                let _ = std::process::Command::new("open").arg(p).spawn();
+            }
+            y += 38.0;
+        }
+        let _ = Color32::WHITE;
+        y
+    }
+}
+
+/// A label, a value and a slider on one row group. Returns the next y.
+#[allow(clippy::too_many_arguments)]
+fn slider_row(ui: &mut Ui, name: &str, value: &str, x: f32, y: f32, w: f32, v: &mut f32, min: f32, max: f32, step: f32, id: &str) -> f32 {
+    label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, name, font(12.5), LABEL);
+    label(ui, pos2(x + w, y + 8.0), Align2::RIGHT_CENTER, value, mono(12.0), MUTED);
+    let r = Rect::from_min_size(pos2(x - 7.0, y + 20.0), vec2(w + 14.0, 22.0));
+    slider(ui, Id::new(id), r, v, min, max, step);
+    y + 46.0
+}
