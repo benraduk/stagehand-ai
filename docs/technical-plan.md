@@ -130,6 +130,13 @@ reads each angle's offset from the multicam clip and compares it with ours.
 
 ## 5. Music analysis (M2)
 
+> **Superseded in part** by [design/ai-cut-audio-intelligence.md](design/ai-cut-audio-intelligence.md)
+> (12 Dec 2026): the beat grid comes from the user's BPM, time signature and first downbeat, verified
+> by the Rust tracker (not `beat_this`); sections and musical elements come from one Gemini audio
+> pass on our bar numbers (not `all-in-one`); stems come from MDX-Net in ONNX in process (not
+> Python Demucs); lyrics align with whisper.cpp first. The Python sidecar shrinks to stable-ts and
+> pyannote if needed. The text below is the original plan.
+
 Python sidecar (`analysis/`, managed by `uv`), called as a subprocess, writes `song.json` once per
 master (cached by file hash and model versions):
 
