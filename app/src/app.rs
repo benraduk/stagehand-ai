@@ -442,6 +442,13 @@ impl App {
         let Some(ed) = &mut self.ed else { return };
         let Some(s) = ed.sel_seg() else { return };
         let keep = ed.sel;
+        if ed.project.has_master() {
+            // the song is the clock: removing a shot hands its time to the shot before it
+            let Some(i) = ed.sel else { return };
+            ed.commit(|p| p.heal(i));
+            ed.sel = ed.project.seg_at(s.start_ms);
+            return;
+        }
         ed.commit(|p| p.delete_range(s.start_ms, s.end_ms));
         ed.sel = keep.map(|i| i.min(ed.project.segs.len().saturating_sub(1))).filter(|_| !ed.project.segs.is_empty());
     }
@@ -485,6 +492,9 @@ impl App {
 
     pub fn run_silences(&mut self) {
         let Some(ed) = &mut self.ed else { return };
+        if ed.project.has_master() {
+            return self.toast("Music projects never remove time: the song sets the length");
+        }
         let a = &ed.project.angles[ed.project.audio.min(ed.project.angles.len() - 1)];
         let Some(wave) = ed.waves.get(ed.project.audio).and_then(|w| w.as_ref()) else { return self.toast("The audio is not analysed yet") };
         let found = autocut::silences(wave, store::WAVE_STEP_MS, ed.silence_ms as u64);

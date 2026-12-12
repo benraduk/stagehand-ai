@@ -9,4 +9,5 @@ pub mod probe;
 pub mod project;
 pub mod store;
 pub mod sync;
+pub mod timebase;
 pub mod transcript;

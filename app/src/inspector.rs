@@ -148,20 +148,23 @@ impl App {
         ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
         y += 18.0;
 
-        // ── tighten
-        section_title(ui, pos2(x, y), "Tighten");
-        y += 22.0;
-        let mut sl = self.ed.as_ref().unwrap().silence_ms;
-        y = slider_row(ui, "Shortest pause to cut", &format!("{:.1}s", sl / 1000.0), x, y, w, &mut sl, 400.0, 2500.0, 100.0, "sl_sil");
-        self.ed.as_mut().unwrap().silence_ms = sl;
-        let sw = text_w(ui, "Remove silences", font(13.0)) + 28.0;
-        let r = Rect::from_min_size(pos2(x, y + 4.0), vec2(sw, 32.0));
-        if pill(ui, Id::new("i_sil"), r, "Remove silences", false, false, true).clicked() {
-            self.run_silences();
+        // ── tighten (talk shows only: a music project never removes time)
+        if !self.ed.as_ref().unwrap().project.has_master() {
+            section_title(ui, pos2(x, y), "Tighten");
+            y += 22.0;
+            let mut sl = self.ed.as_ref().unwrap().silence_ms;
+            y = slider_row(ui, "Shortest pause to cut", &format!("{:.1}s", sl / 1000.0), x, y, w, &mut sl, 400.0, 2500.0, 100.0, "sl_sil");
+            self.ed.as_mut().unwrap().silence_ms = sl;
+            let sw = text_w(ui, "Remove silences", font(13.0)) + 28.0;
+            let r = Rect::from_min_size(pos2(x, y + 4.0), vec2(sw, 32.0));
+            if pill(ui, Id::new("i_sil"), r, "Remove silences", false, false, true).clicked() {
+                self.run_silences();
+            }
+            y += 36.0 + 18.0;
+            ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
+            y += 18.0;
+
         }
-        y += 36.0 + 18.0;
-        ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
-        y += 18.0;
 
         // ── claude
         section_title(ui, pos2(x, y), "Claude");

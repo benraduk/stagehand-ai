@@ -83,7 +83,7 @@ impl PlayerView {
         }
         // a half-size render is plenty for the preview and much lighter than the camera's own size
         let (w, h) = engine::frame_size(&ed.project, 720);
-        let json = engine::plan_json(&ed.project, w, h, engine::out_fps(&ed.project).min(30));
+        let json = engine::plan_json(&ed.project, w, h, engine::out_fps(&ed.project).preview());
         match self.native.set_plan(&json, ed.plan.t_to_out(ed.t as u64) as f64) {
             Ok(()) => {
                 self.has_plan = true;

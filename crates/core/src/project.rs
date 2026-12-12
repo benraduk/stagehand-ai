@@ -379,9 +379,37 @@ impl Project {
         self.merge_adjacent();
     }
 
+    /// Music projects: remove a shot without removing time. Its stretch goes to the shot before it
+    /// (or after it, for the first shot), so the cut disappears.
+    pub fn heal(&mut self, i: usize) {
+        if i >= self.segs.len() || self.segs.len() < 2 {
+            return;
+        }
+        let j = if i == 0 { 1 } else { i - 1 };
+        let touching = if j < i { self.segs[j].end_ms == self.segs[i].start_ms } else { self.segs[i].end_ms == self.segs[j].start_ms };
+        if touching {
+            self.segs[i].angle = self.segs[j].angle;
+            self.merge_adjacent();
+        }
+    }
+
+    /// Put every cut between two touching shots on a frame start, dropping shots that collapse.
+    pub fn snap_to_frames(&mut self, fps: crate::timebase::Fps) {
+        for i in 1..self.segs.len() {
+            if self.segs[i - 1].end_ms == self.segs[i].start_ms {
+                let t = fps.snap(self.segs[i].start_ms);
+                self.segs[i - 1].end_ms = t;
+                self.segs[i].start_ms = t;
+            }
+        }
+        self.segs.retain(|s| s.end_ms > s.start_ms);
+        self.merge_adjacent();
+    }
+
     /// Ripple-delete `[a, b)`: the footage is removed and everything after plays earlier.
+    /// Never in a music project: the song is the clock, and a ripple would break sync.
     pub fn delete_range(&mut self, a: u64, b: u64) {
-        if b <= a {
+        if b <= a || self.has_master() {
             return;
         }
         self.split_at(a);
@@ -752,6 +780,40 @@ mod tests {
         p.reset_edit(0);
         p.assign(2_000, 4_000, 1);
         assert!(p.segs.iter().all(|s| s.angle == 0), "{:?}", p.segs);
+    }
+
+    #[test]
+    fn music_projects_never_ripple() {
+        let mut p = Project { master: Some(Master { path: "song.wav".into(), duration_ms: 10_000, ..Default::default() }), ..Default::default() };
+        for _ in 0..2 {
+            p.angles.push(Angle { duration_ms: 10_000, sync_status: SyncStatus::Confident, has_audio: true, ..Default::default() });
+        }
+        p.reset_edit(0);
+        p.assign(3_000, 5_000, 1);
+        p.delete_range(3_000, 5_000);
+        assert_eq!(p.out_len(), 10_000, "no time removed");
+        let i = p.seg_at(4_000).unwrap();
+        p.heal(i);
+        assert_eq!(p.segs.len(), 1);
+        assert_eq!((p.segs[0].angle, p.out_len()), (0, 10_000));
+    }
+
+    #[test]
+    fn cuts_snap_to_frames() {
+        let mut p = Project { master: Some(Master { path: "song.wav".into(), duration_ms: 10_000, ..Default::default() }), ..Default::default() };
+        for _ in 0..2 {
+            p.angles.push(Angle { duration_ms: 10_000, fps: 23.976, sync_status: SyncStatus::Confident, has_audio: true, ..Default::default() });
+        }
+        p.reset_edit(0);
+        p.assign(1_019, 1_030, 1); // shorter than a frame: collapses
+        p.assign(2_010, 4_000, 1);
+        p.snap_to_frames(crate::timebase::project_fps(&p));
+        let cuts: Vec<u64> = p.segs.iter().skip(1).map(|s| s.start_ms).collect();
+        let f = crate::timebase::Fps::nearest(23.976);
+        assert!(cuts.iter().all(|&c| f.snap(c) == c), "{cuts:?}");
+        assert_eq!(p.segs.first().unwrap().start_ms, 0);
+        assert_eq!(p.segs.last().unwrap().end_ms, 10_000);
+        assert_eq!(p.out_len(), 10_000);
     }
 
     #[test]

@@ -169,6 +169,11 @@ impl Editor {
     pub fn commit(&mut self, f: impl FnOnce(&mut Project)) {
         self.push_undo();
         f(&mut self.project);
+        // music projects: every cut sits on a frame of the output
+        if self.project.has_master() {
+            let fps = stagehand_core::timebase::project_fps(&self.project);
+            self.project.snap_to_frames(fps);
+        }
         self.changed();
     }
 

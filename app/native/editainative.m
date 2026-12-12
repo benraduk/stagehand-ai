@@ -211,8 +211,14 @@ static NSString *build_comp(NSDictionary *plan, AVMutableComposition **outComp, 
     AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
     vc.instructions = instructions;
     vc.renderSize = CGSizeMake(RW, RH);
-    int fps = MAX(1, [plan[@"fps"] intValue]);
-    vc.frameDuration = CMTimeMake(1, fps);
+    // exact rates (23.976 = 24000/1001) when given; whole frames per second otherwise
+    int num = [plan[@"fpsNum"] intValue], den = [plan[@"fpsDen"] intValue];
+    if (num > 0 && den > 0) {
+        vc.frameDuration = CMTimeMake(den, num);
+    } else {
+        int fps = MAX(1, [plan[@"fps"] intValue]);
+        vc.frameDuration = CMTimeMake(1, fps);
+    }
     *outComp = comp;
     *outVC = vc;
     return nil;
