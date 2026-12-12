@@ -23,6 +23,8 @@ pub enum Msg {
     Export(Value),
     ModelProgress(f32),
     ModelDone(Result<(), String>),
+    /// Gemini answered (or failed) for the project in this folder.
+    Sections(std::path::PathBuf, Result<stagehand_core::sections::Sections, String>),
 }
 
 pub enum Modal {
@@ -33,6 +35,8 @@ pub enum Modal {
     ConfirmRemoveAngle { idx: usize, name: String },
     /// Camera groups: make, rename, recolour and fill groups.
     Groups(Box<crate::groups_ui::GroupSetup>),
+    /// The Gemini key and model.
+    Ai(Box<crate::sections_ui::AiSettings>),
 }
 
 pub struct ModelInfo {
@@ -204,6 +208,7 @@ impl App {
         let mut ed = Editor::new(dir.clone(), project, words, waves);
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
         ed.beats = stagehand_core::master_project::load_beats(&dir);
+        ed.sections = stagehand_core::sections::load(&dir);
         ed.proxy_files = engine::ready_proxies(&dir, &ed.project);
         self.player.close();
         self.cancel_proxies.store(true, Ordering::Relaxed);
@@ -273,6 +278,7 @@ impl App {
         ed.waves = waves;
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
         ed.beats = stagehand_core::master_project::load_beats(&dir);
+        ed.sections = stagehand_core::sections::load(&dir);
         ed.proxy_files = engine::ready_proxies(&dir, &ed.project);
         ed.thumb_miss.clear();
         if with_words {
@@ -631,7 +637,8 @@ impl App {
             let level = ed.level();
             let bars = ed.bars_per_shot.round().max(1.0) as usize;
             let mut ok = false;
-            ed.commit(|p| ok = p.bar_cut(level, &beats, bars));
+            let secs = ed.sections.as_ref().map(|s| s.sections.clone()).unwrap_or_default();
+            ed.commit(|p| ok = p.bar_cut(level, &beats, bars, &secs));
             if !ok {
                 return self.toast("No synced takes to cut between");
             }
@@ -641,19 +648,22 @@ impl App {
                 stagehand_core::project::Level::Group(g) => format!("Cut inside {}", ed.project.groups[g].name),
                 _ => "Cut between the groups".to_string(),
             };
-            return self.toast(format!("{what} on the bar lines: {n} shots"));
+            let how = if secs.is_empty() { "on the bar lines" } else { "by song section" };
+            return self.toast(format!("{what} {how}: {n} shots"));
         }
         if ed.project.has_master() {
             // music: cut on bar lines, rotating through the takes that cover each stretch
             let Some(beats) = ed.beats.clone() else { return self.toast("The song's beats are not analysed yet: Sync again first") };
-            let sw = stagehand_core::beats::first_cut(&ed.project, &beats, ed.bars_per_shot.round().max(1.0) as usize);
+            let secs = ed.sections.as_ref().map(|s| s.sections.clone()).unwrap_or_default();
+            let sw = stagehand_core::beats::first_cut(&ed.project, &beats, ed.bars_per_shot.round().max(1.0) as usize, &secs);
             if sw.is_empty() {
                 return self.toast("No synced takes to cut between");
             }
             ed.commit(|p| p.from_switches(&sw, &[]));
             ed.sel = Some(0);
             let n = ed.project.segs.len();
-            return self.toast(format!("Cut on the bar lines: {n} shots at {:.0} BPM", beats.bpm));
+            let how = if secs.is_empty() { "on the bar lines" } else { "by song section" };
+            return self.toast(format!("Cut {how}: {n} shots at {:.0} BPM", beats.bpm));
         }
         let o = autocut::Opts { min_ms: (ed.min_shot_s * 1000.0) as u64, max_ms: (ed.max_shot_s * 1000.0) as u64, angles: Vec::new() };
         let total = ed.project.timeline_len();
@@ -879,6 +889,7 @@ impl eframe::App for App {
                         }
                     }
                 }
+                Msg::Sections(dir, r) => self.on_sections(dir, r),
                 Msg::ModelProgress(p) => self.home.model_dl = Some(p),
                 Msg::ModelDone(r) => {
                     self.home.model_dl = None;

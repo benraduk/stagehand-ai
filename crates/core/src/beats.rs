@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::SYNC_RATE;
 use crate::project::Project;
+use crate::sections::Section;
 
 /// Onset envelope frames per second.
 const FPS: f64 = 100.0;
@@ -173,22 +174,66 @@ pub fn analyse(pcm: &[f32]) -> Beats {
 
 /// A baseline first cut for a music project: a cut on every `bars`-th bar line, each section shown
 /// by a placed take that covers it, never the same take twice in a row when another fits.
-/// Returns switch points (ms, take) for [`Project::from_switches`].
-pub fn first_cut(p: &Project, beats: &Beats, bars: usize) -> Vec<(u64, usize)> {
+/// With song sections, every section starts on a cut and the pace follows the section (see
+/// [`bars_in`]). Returns switch points (ms, take) for [`Project::from_switches`].
+pub fn first_cut(p: &Project, beats: &Beats, bars: usize, sections: &[Section]) -> Vec<(u64, usize)> {
     let usable: Vec<usize> = (0..p.angles.len()).filter(|&i| p.usable(i)).collect();
     let spans: Vec<(u64, u64)> = usable.iter().map(|&i| p.angles[i].span()).collect();
-    cut_on_bars(p.timeline_len(), beats, bars, &spans).into_iter().map(|(t, k)| (t, usable[k])).collect()
+    cut_on_bars(p.timeline_len(), beats, bars, sections, &spans).into_iter().map(|(t, k)| (t, usable[k])).collect()
+}
+
+/// Bars per shot inside a section: half the base in high-energy sections, double in low ones.
+/// Without an energy, the kind decides (choruses, drops and breakdowns fast; intros, verses,
+/// bridges and outros slow); anything else keeps the base.
+pub fn bars_in(sec: &Section, base: usize) -> usize {
+    let base = base.max(1);
+    let fast = (base / 2).max(1);
+    let slow = base * 2;
+    match sec.energy.as_str() {
+        "high" => return fast,
+        "low" => return slow,
+        "medium" => return base,
+        _ => {}
+    }
+    let k = sec.kind.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| k.contains(x));
+    if has(&["chorus", "drop", "breakdown", "hook", "climax", "solo"]) {
+        fast
+    } else if has(&["intro", "verse", "bridge", "outro", "interlude", "break"]) {
+        slow
+    } else {
+        base
+    }
+}
+
+/// Where the cuts go: 0, then every `bars`-th bar line; with sections, each section's start and
+/// then every [`bars_in`] bars inside it.
+pub fn cut_points(len: u64, beats: &Beats, bars: usize, sections: &[Section]) -> Vec<u64> {
+    let downs: Vec<u64> = beats.downbeats_ms.iter().copied().filter(|&d| d < len).collect();
+    let mut cuts: Vec<u64> = vec![0];
+    if sections.is_empty() {
+        cuts.extend(downs.iter().copied().step_by(bars.max(1)).filter(|&d| d > 0));
+    } else {
+        for sec in sections.iter().filter(|x| x.start_ms < len) {
+            cuts.push(sec.start_ms);
+            let n = bars_in(sec, bars);
+            // the bar lines after the section's start, inside it
+            let inner: Vec<u64> = downs.iter().copied().filter(|&d| d > sec.start_ms + 100 && d < sec.end_ms.min(len)).collect();
+            cuts.extend(inner.iter().copied().skip(n - 1).step_by(n));
+        }
+        cuts.sort_unstable();
+    }
+    cuts.dedup();
+    cuts
 }
 
 /// The same cut over any set of choices (takes, or camera groups), each given by the stretch of the
 /// song it can show. Returns switch points (ms, index into `spans`).
-pub fn cut_on_bars(len: u64, beats: &Beats, bars: usize, spans: &[(u64, u64)]) -> Vec<(u64, usize)> {
+pub fn cut_on_bars(len: u64, beats: &Beats, bars: usize, sections: &[Section], spans: &[(u64, u64)]) -> Vec<(u64, usize)> {
     if spans.is_empty() || len == 0 {
         return Vec::new();
     }
-    let mut cuts: Vec<u64> = vec![0];
-    cuts.extend(beats.downbeats_ms.iter().copied().filter(|&d| d < len).step_by(bars.max(1)).filter(|&d| d > 0));
-    cuts.dedup();
+    let cuts = cut_points(len, beats, bars, sections);
     let mut out: Vec<(u64, usize)> = Vec::new();
     let mut used = vec![0usize; spans.len()];
     for (k, &a) in cuts.iter().enumerate() {
@@ -291,7 +336,7 @@ mod tests {
         }
         // 120 BPM: a bar every 2 s
         let beats = Beats { bpm: 120.0, beats_ms: (0..64).map(|k| k * 500).collect(), downbeats_ms: (0..16).map(|k| k * 2000).collect(), confidence: 0.5 };
-        let sw = first_cut(&p, &beats, 2);
+        let sw = first_cut(&p, &beats, 2, &[]);
         assert_eq!(sw.first().map(|s| s.0), Some(0));
         assert!(sw.iter().all(|s| s.0 % 4000 == 0), "cuts on every second bar: {sw:?}");
         assert!(sw.windows(2).all(|w| w[0].1 != w[1].1), "no repeats: {sw:?}");
@@ -301,6 +346,24 @@ mod tests {
         p.reset_edit(0);
         p.from_switches(&sw, &[]);
         assert_eq!(p.out_len(), 32_000);
+    }
+
+    #[test]
+    fn sections_set_the_pace() {
+        let sec = |label: &str, kind: &str, a: u64, b: u64, energy: &str| Section {
+            label: label.into(), kind: kind.into(), start_ms: a, end_ms: b, start_bar: 0, energy: energy.into(), notes: String::new(),
+        };
+        // a bar every 2 s, 20 bars; a verse that starts off a 4-bar line, then a drop
+        let beats = Beats { bpm: 120.0, beats_ms: (0..80).map(|k| k * 500).collect(), downbeats_ms: (0..20).map(|k| k * 2000).collect(), confidence: 0.9 };
+        let secs = [sec("Intro", "intro", 0, 6_000, ""), sec("Verse 1", "verse", 6_000, 22_000, "low"), sec("Drop", "drop", 22_000, 40_000, "")];
+        assert_eq!(bars_in(&secs[1], 4), 8);
+        assert_eq!(bars_in(&secs[2], 4), 2);
+        assert_eq!(bars_in(&sec("Hook", "hook", 0, 1, "medium"), 4), 4, "energy wins over kind");
+        assert_eq!(bars_in(&sec("Drop", "drop", 0, 1, ""), 1), 1);
+        let c = cut_points(40_000, &beats, 4, &secs);
+        // intro: 3 bars, slow (8) -> just its start; verse at 6 s every 8 bars -> 6, 22 (the drop); drop every 2 bars
+        assert_eq!(c, vec![0, 6_000, 22_000, 26_000, 30_000, 34_000, 38_000], "{c:?}");
+        assert_eq!(cut_points(40_000, &beats, 4, &[]), vec![0, 8_000, 16_000, 24_000, 32_000]);
     }
 
     #[test]

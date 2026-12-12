@@ -14,6 +14,9 @@ impl App {
         if matches!(self.modal, Modal::Groups(_)) {
             return self.group_setup_ui(ctx);
         }
+        if matches!(self.modal, Modal::Ai(_)) {
+            return self.ai_settings_ui(ctx);
+        }
         let screen = ctx.content_rect();
         // scrim
         egui::Area::new(Id::new("scrim")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
@@ -32,7 +35,7 @@ impl App {
                 Modal::Import { stages, .. } => 150.0 + stages.len() as f32 * 44.0 + 70.0,
                 Modal::Connect { result, .. } => 610.0 + if result.is_some() { 36.0 } else { 0.0 },
                 Modal::ConfirmDelete { .. } | Modal::ConfirmRemoveAngle { .. } => 168.0,
-                Modal::None | Modal::Groups(_) => 0.0,
+                Modal::None | Modal::Groups(_) | Modal::Ai(_) => 0.0,
             };
             let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
             ui.painter().add(egui::epaint::Shadow { offset: [0, 24], blur: 70, spread: 0, color: alpha(Color32::BLACK, 0.55) }.as_shape(rect, r(14)));
@@ -151,7 +154,7 @@ impl App {
                         next = Some(Modal::None);
                     }
                 }
-                Modal::None | Modal::Groups(_) => {}
+                Modal::None | Modal::Groups(_) | Modal::Ai(_) => {}
             }
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(self.modal, Modal::Import { .. }) {

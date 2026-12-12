@@ -581,7 +581,7 @@ impl Project {
 
     /// Auto-cut on the bar lines at `level`: between groups and loose cameras for the whole song,
     /// between a group's cameras inside it. Returns false when nothing could be cut.
-    pub fn bar_cut(&mut self, level: Level, beats: &crate::beats::Beats, bars: usize) -> bool {
+    pub fn bar_cut(&mut self, level: Level, beats: &crate::beats::Beats, bars: usize, sections: &[crate::sections::Section]) -> bool {
         let level = self.level_ok(level);
         let len = self.timeline_len();
         let span_of = |p: &Project, m: &[usize]| -> Option<(u64, u64)> {
@@ -590,7 +590,7 @@ impl Project {
         };
         match level {
             Level::Song if !self.grouped() => {
-                let sw = crate::beats::first_cut(self, beats, bars);
+                let sw = crate::beats::first_cut(self, beats, bars, sections);
                 if sw.is_empty() {
                     return false;
                 }
@@ -608,7 +608,7 @@ impl Project {
                     }
                 }
                 let spans: Vec<(u64, u64)> = choices.iter().map(|c| c.1).collect();
-                let sw: Vec<(u64, Pick)> = crate::beats::cut_on_bars(len, beats, bars, &spans).into_iter().map(|(t, k)| (t, choices[k].0)).collect();
+                let sw: Vec<(u64, Pick)> = crate::beats::cut_on_bars(len, beats, bars, sections, &spans).into_iter().map(|(t, k)| (t, choices[k].0)).collect();
                 if sw.is_empty() {
                     return false;
                 }
@@ -617,7 +617,7 @@ impl Project {
             Level::Group(g) => {
                 let m: Vec<usize> = self.groups[g].members.iter().copied().filter(|&a| self.usable(a)).collect();
                 let spans: Vec<(u64, u64)> = m.iter().map(|&a| self.angles[a].span()).collect();
-                let sw: Vec<(u64, usize)> = crate::beats::cut_on_bars(len, beats, bars, &spans).into_iter().map(|(t, k)| (t, m[k])).collect();
+                let sw: Vec<(u64, usize)> = crate::beats::cut_on_bars(len, beats, bars, sections, &spans).into_iter().map(|(t, k)| (t, m[k])).collect();
                 if sw.is_empty() {
                     return false;
                 }
@@ -831,10 +831,10 @@ mod tests {
         p.set_groups(vec![("Jez".into(), vec![0, 1]), ("Ben".into(), vec![2, 3])]);
         let d: Vec<u64> = (0..30).map(|i| i * 2_000).collect();
         let b = crate::beats::Beats { bpm: 120.0, beats_ms: d.clone(), downbeats_ms: d, confidence: 1.0 };
-        assert!(p.bar_cut(Level::Song, &b, 1));
+        assert!(p.bar_cut(Level::Song, &b, 1, &[]));
         let picks: std::collections::HashSet<_> = p.top.iter().map(|t| t.pick).collect();
         assert_eq!(picks.len(), 3, "both groups and the loose wide: {:?}", p.top);
-        assert!(p.bar_cut(Level::Group(0), &b, 2));
+        assert!(p.bar_cut(Level::Group(0), &b, 2, &[]));
         assert!(p.groups[0].segs.len() > 5);
         assert_eq!(p.segs, p.flatten());
     }

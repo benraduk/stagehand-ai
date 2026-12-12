@@ -86,9 +86,13 @@ impl App {
 
         let top = rect.top() + TOOLBAR + 1.0;
         let ruler = Rect::from_min_size(pos2(lane_left, top), vec2(lane_w, RULER));
+        // music projects with song sections: a band of them under the ruler
+        let has_secs = self.ed.as_ref().unwrap().sections.as_ref().is_some_and(|s| !s.sections.is_empty());
+        let band = has_secs.then(|| Rect::from_min_size(pos2(lane_left, ruler.bottom() + 3.0), vec2(lane_w, crate::sections_ui::BAND_H)));
+        let above = band.map_or(ruler.bottom(), |b| b.bottom());
         // inside a group, a thin strip of the whole song's cut sits above the group's own cut
-        let ctx_lane = matches!(level, Level::Group(_)).then(|| Rect::from_min_size(pos2(lane_left, ruler.bottom() + 4.0), vec2(lane_w, CTX_H)));
-        let prog = Rect::from_min_size(pos2(lane_left, ctx_lane.map_or(ruler.bottom(), |c| c.bottom()) + 4.0), vec2(lane_w, PROG_H));
+        let ctx_lane = matches!(level, Level::Group(_)).then(|| Rect::from_min_size(pos2(lane_left, above + 4.0), vec2(lane_w, CTX_H)));
+        let prog = Rect::from_min_size(pos2(lane_left, ctx_lane.map_or(above, |c| c.bottom()) + 4.0), vec2(lane_w, PROG_H));
         let lane_rects: Vec<Rect> = (0..n).map(|k| Rect::from_min_size(pos2(lane_left, prog.bottom() + 6.0 + k as f32 * (LANE_H + 4.0)), vec2(lane_w, LANE_H))).collect();
         let all = Rect::from_min_max(pos2(lane_left, top), pos2(lane_right, lane_rects.last().map_or(prog.bottom(), |l| l.bottom())));
 
@@ -142,6 +146,10 @@ impl App {
                     }
                 }
             }
+        }
+
+        if let Some(band) = band {
+            self.sections_band(ui, band, rect.left() + 16.0, lane_left, lane_right, &x_of);
         }
 
         // snapshot what we draw
