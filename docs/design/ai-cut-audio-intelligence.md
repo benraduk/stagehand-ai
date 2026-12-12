@@ -10,6 +10,11 @@ supplies the ground truth up front (BPM, time signature, first downbeat, lyrics)
 anything the analysis gets wrong. Tempo-map / live drift handling and odd-meter work are
 post-MVP ([§13](#13-post-mvp)).
 
+**Phase naming.** The build phases in this doc are **ACI.1 to ACI.6** (AI cut audio intelligence),
+tracked as the follow-on sprint to the project's existing Phase 4
+([technical-plan.md §10](../technical-plan.md#10-roadmap)); see [§10](#10-build-order). They are not the
+project's Phase 1 to 7. Where this doc means one of those, it says "project Phase N".
+
 Supersedes parts of [technical-plan.md §5](../technical-plan.md#5-music-analysis-m2): see
 [§9](#9-what-this-changes-in-the-technical-plan).
 
@@ -21,8 +26,8 @@ and every cut must land on a beat or a bar line. Today:
 | Piece | Code | What it does | Gap |
 | --- | --- | --- | --- |
 | Beat grid | `crates/core/src/beats.rs` | Home-grown tracker: spectral flux, one BPM, Ellis DP beats, downbeat = beat phase with most low end | Single tempo, no tempo map, 4/4 assumed, downbeat guessed. Live-played songs drift. |
-| Sections | `crates/core/src/sections.rs` + `llm.rs` | Gemini hears a 16 kHz mono WAV of the master with our bar list and returns sections on bar numbers | Sections only; no idea *what* happens inside them (solo, fill, drop, who sings). |
-| AI cut | `crates/core/src/aicut.rs` | Gemini plans switches on bar numbers from **text** (bars, sections, coverage, notes, groups, brief); validator repairs coverage | The model never hears the song, has no per-bar musical facts, and its rules are prose, not enforced. |
+| Sections | `crates/core/src/sections.rs` + `llm.rs` (project Phase 4 sections pass, PR #19) | Gemini hears a 16 kHz mono WAV of the master with our bar list and returns sections on bar numbers | Sections only; no idea *what* happens inside them (solo, fill, drop, who sings). |
+| AI cut | `crates/core/src/aicut.rs` (project Phase 4 AI cut, PR #21) | Gemini plans switches on bar numbers from **text** (bars, sections, coverage, notes, groups, brief); validator repairs coverage | The model never hears the song, has no per-bar musical facts, and its rules are prose, not enforced. |
 | Baseline cut | `beats::cut_on_bars` | Cut every N bars, paced by section energy | No musical awareness beyond section kind/energy. |
 | Speech | `app/src/whisper.rs` | whisper.cpp in process (`whisper-rs`, Metal), word timestamps | Lives in the **app** crate, so `stagehand-mcp`/CLI cannot use it. Tuned for speech, not singing. |
 
@@ -250,8 +255,11 @@ The current `cuts` output stays supported (Claude over MCP and the existing beha
 cuts are fixed points for the optimiser, which fills the rest (§7.3).
 
 **Privacy (decided):** the AI cut pass sends the song audio **by default**, as the sections pass
-does: song audio only, never footage, with the user's own Gemini key. The privacy table in
-[`docs/agents.md`](../agents.md) states this.
+does: song audio only, never footage, with the user's own Gemini key. This is **not shipped yet**:
+the AI cut from project Phase 4 (PR #21) still sends text only, and
+[`docs/agents.md`](../agents.md) describes that current behaviour. When audio on the AI cut pass
+ships in **ACI.4**, that change must update the AI cut row of the table in `docs/agents.md` and its
+Privacy list in the same PR.
 
 ### 7.3 Deterministic bar optimiser
 
@@ -333,14 +341,19 @@ Adjusted from the agreed draft: the optimiser moves ahead of lyrics, because it 
 with grid + elements + stems, and it fixes the timeline format before lyrics and singers add
 columns to it.
 
-| # | Phase | Scope | Acceptance |
+Phases are labelled **ACI.1 to ACI.6**, matching the Unisoul sprint "Phase 4 follow-on: AI cut
+audio intelligence". They follow the project's existing Phase 4 (sections pass, PR #19; AI cut,
+PR #21) and are separate from the project's Phase 1 to 7 in
+[technical-plan.md §10](../technical-plan.md#10-roadmap).
+
+| ID | Phase | Scope | Acceptance |
 | --- | --- | --- | --- |
-| 1 | Beat grid | User BPM, time sig, first downbeat at setup; bar 0 pickup; tracker verification of the user BPM per 8 bars; flag and nudge; time signature passed to prompts instead of literal 4/4; 1-frame-early cut placement in the validator | On 3 of Ben's studio-master songs every bar line is within 20 ms of a hand-checked grid after at most one nudge; a song with a pickup gets a correct bar 0 and bar 1; a wrong user BPM is flagged, never silently overridden. |
-| 2 | Gemini sections + elements | Extend the sections pass schema (§4), grid in the prompt, compressed audio, element lane on the ruler, MCP `get_song` shows elements | Sections start on the right bar for Ben's songs (as today's exit criterion); ≥ 80 % of hand-marked solos, fills, drops and harmony entries are found within ±1 bar; elements editable. |
-| 3 | ONNX stems + activity map | `ort` + Core ML MDX-Net, weights downloaded on first use with a notice, Rust STFT, cached per-beat/per-bar stem energy, element confirm/reject | Each model's source and terms recorded in THIRD-PARTY-NOTICES and shown in the first-use notice; ≤ 60 s per stem for a 4-minute song on an M-series Mac; ≥ 1 seeded fake "solo" is rejected; activity map visible on the ruler. |
-| 4 | Timeline + optimiser + AI cut with audio | `timeline.json`, group roles, Viterbi optimiser with the rules in §7.3 (explicit LLM cuts stand unless they break a hard rule; beat-level fill cuts only in high-energy sections), AI cut sends audio (on by default) + timeline and returns intents, optimiser as the new baseline, `docs/agents.md` privacy table updated | Every cut is 1 frame before a bar/beat line; no shot under the minimum; no beat-level cut outside a high-energy section; legal explicit cuts kept unchanged; soloist on screen in ≥ 90 % of solo bars where covered; Ben rates the cut better than today's AI cut on 2 songs. |
-| 5 | Lyrics | Move whisper into a shared crate; user lyrics entered at setup; whisper.cpp alignment spike vs stable-ts; low-confidence bar fallback; words in the timeline; sidecar only if the spike fails; no cloud transcription | ≥ 85 % of the user's lyric words within one beat of a hand-checked reference; no lyrics means no word timing, nothing breaks; vocal lines drive the singer's group in the cut. |
-| 6 | Diarization experiment (lower priority) | On-device pyannote only, see §11 | Report with a go / no-go against §11's criteria. |
+| ACI.1 | Beat grid | User BPM, time sig, first downbeat at setup; bar 0 pickup; tracker verification of the user BPM per 8 bars; flag and nudge; time signature passed to prompts instead of literal 4/4; 1-frame-early cut placement in the validator | On 3 of Ben's studio-master songs every bar line is within 20 ms of a hand-checked grid after at most one nudge; a song with a pickup gets a correct bar 0 and bar 1; a wrong user BPM is flagged, never silently overridden. |
+| ACI.2 | Gemini sections + elements | Extend the sections pass schema (§4), grid in the prompt, compressed audio, element lane on the ruler, MCP `get_song` shows elements | Sections start on the right bar for Ben's songs (as today's exit criterion); ≥ 80 % of hand-marked solos, fills, drops and harmony entries are found within ±1 bar; elements editable. |
+| ACI.3 | ONNX stems + activity map | `ort` + Core ML MDX-Net, weights downloaded on first use with a notice, Rust STFT, cached per-beat/per-bar stem energy, element confirm/reject | Each model's source and terms recorded in THIRD-PARTY-NOTICES and shown in the first-use notice; ≤ 60 s per stem for a 4-minute song on an M-series Mac; ≥ 1 seeded fake "solo" is rejected; activity map visible on the ruler. |
+| ACI.4 | Timeline + optimiser + AI cut with audio | `timeline.json`, group roles, Viterbi optimiser with the rules in §7.3 (explicit LLM cuts stand unless they break a hard rule; beat-level fill cuts only in high-energy sections), AI cut sends audio (on by default) + timeline and returns intents, optimiser as the new baseline; the same PR updates the AI cut row and the Privacy list in `docs/agents.md` (today they say text only) | Every cut is 1 frame before a bar/beat line; no shot under the minimum; no beat-level cut outside a high-energy section; legal explicit cuts kept unchanged; soloist on screen in ≥ 90 % of solo bars where covered; Ben rates the cut better than today's AI cut on 2 songs. |
+| ACI.5 | Lyrics | Move whisper into a shared crate; user lyrics entered at setup; whisper.cpp alignment spike vs stable-ts; low-confidence bar fallback; words in the timeline; sidecar only if the spike fails; no cloud transcription | ≥ 85 % of the user's lyric words within one beat of a hand-checked reference; no lyrics means no word timing, nothing breaks; vocal lines drive the singer's group in the cut. |
+| ACI.6 | Diarization experiment (lower priority) | On-device pyannote only, see §11 | Report with a go / no-go against §11's criteria. |
 
 ## 11. Experiment: who is singing (lower priority)
 
@@ -377,7 +390,9 @@ Ben's answers, folded into the sections named.
 1. **MDX weight licences:** download on first use with a clear notice is acceptable; weights are
    not bundled (§5).
 2. **Audio on the AI cut pass:** yes, by default. Song audio (never footage) goes to Gemini on both
-   the sections and AI cut passes, with the user's own key; `docs/agents.md` says so (§7.2).
+   the sections and AI cut passes, with the user's own key (§7.2). Ships in ACI.4, which also
+   updates the AI cut row and Privacy list in `docs/agents.md`; until then `docs/agents.md`
+   describes the shipped text-only AI cut.
 3. **ElevenLabs:** not used at all. Lyrics are provided by the user up front; no cloud
    transcription (§6). The diarization experiment stays on device only (pyannote) and is lower
    priority (§11).
@@ -389,7 +404,7 @@ Ben's answers, folded into the sections named.
    bar level elsewhere (§7.3).
 8. **Ground truth / labels:** the user provides them: BPM, time signature, first downbeat, lyrics,
    and corrections. The MVP targets music videos cut to studio master tracks, not live recordings,
-   so phase 1 keeps verification of the user's BPM and moves live drift and odd meters to §13.
+   so ACI.1 keeps verification of the user's BPM and moves live drift and odd meters to §13.
 
 ## 13. Post-MVP
 

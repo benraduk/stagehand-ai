@@ -135,7 +135,8 @@ reads each angle's offset from the multicam clip and compares it with ours.
 > by the Rust tracker (not `beat_this`); sections and musical elements come from one Gemini audio
 > pass on our bar numbers (not `all-in-one`); stems come from MDX-Net in ONNX in process (not
 > Python Demucs); lyrics align with whisper.cpp first. The Python sidecar shrinks to stable-ts and
-> pyannote if needed. The text below is the original plan.
+> pyannote if needed. That work is built in phases ACI.1 to ACI.6, a follow-on to Phase 4 below,
+> separate from the roadmap's Phase 1 to 7. The text below is the original plan.
 
 Python sidecar (`analysis/`, managed by `uv`), called as a subprocess, writes `song.json` once per
 master (cached by file hash and model versions):

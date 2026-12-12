@@ -8,7 +8,7 @@ changing by hand.
 |---|---|---|
 | **Claude over MCP** | Claude, using the tools below | Whatever your Claude client sends to Claude (tool results are text, plus stills if Claude asks for frames) |
 | **Song sections** (Find sections) | Gemini names the song's parts | The song's audio only, with your own key |
-| **AI cut** | Gemini plans the whole cut | The song's audio, with your own key, plus text: bars, sections, take names, coverage and your notes. Never footage |
+| **AI cut** | Gemini plans the whole cut | Text only: bars, sections, take names, coverage and your notes. No audio, no footage |
 
 ## 1. Claude over MCP
 
@@ -79,10 +79,6 @@ stagehand-cli ai-cut   [PROJECT] [--brief TEXT]       # plan a cut; it appears i
 ## Privacy
 
 - Footage never leaves your Mac for any of the Gemini features.
-- Song audio (never footage) goes to Gemini, with your own key, on both the song sections pass and
-  the AI cut pass. The AI cut sends audio by default, together with the text it needs (bars,
-  sections, take names, coverage and your notes). See
-  [AI cut: audio intelligence](design/ai-cut-audio-intelligence.md).
-- No other outside service receives your song or footage. Lyrics are entered by you; there is no
-  cloud transcription.
+- Song sections send the song's audio (16 kHz mono) to Gemini with your key; nothing else.
+- The AI cut sends only text.
 - Keys are never written to the project or to logs. `.env` is git-ignored.
