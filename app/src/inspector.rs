@@ -119,6 +119,14 @@ impl App {
         ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
         y += 18.0;
 
+        // ── song sections (music projects)
+        if self.ed.as_ref().unwrap().project.has_master() {
+            y = self.sections_block(ctx, ui, x, y, w);
+            y += 16.0;
+            ui.painter().hline(x..=x + w, y, Stroke::new(1.0, LINE));
+            y += 18.0;
+        }
+
         // ── auto-cut
         let ac_title = match self.ed.as_ref().unwrap().level() {
             Level::Group(g) if self.ed.as_ref().unwrap().project.grouped() => format!("Auto-cut · {}", self.ed.as_ref().unwrap().project.groups[g].name),
@@ -129,16 +137,19 @@ impl App {
         y += 22.0;
         let music = self.ed.as_ref().unwrap().project.has_master();
         let level = self.ed.as_ref().unwrap().level();
+        let has_secs = self.ed.as_ref().unwrap().sections.as_ref().is_some_and(|s| !s.sections.is_empty());
+        let paced = if has_secs { ", paced by song section" } else { "" };
         let blurb = if grouped {
             match level {
                 Level::Group(g) => {
                     let name = self.ed.as_ref().unwrap().project.groups[g].name.clone();
-                    format!("Cuts between {name}'s cameras on the bar lines. The cuts between groups stay as they are.")
+                    format!("Cuts between {name}'s cameras on the bar lines{paced}. The cuts between groups stay as they are.")
                 }
-                Level::Song => "Cuts between the groups on the bar lines. Each group keeps its own cut; step into a group to auto-cut its cameras.".to_string(),
+                Level::Song => format!("Cuts between the groups on the bar lines{paced}. Each group keeps its own cut; step into a group to auto-cut its cameras."),
             }
         } else if music {
             match &self.ed.as_ref().unwrap().beats {
+                Some(b) if has_secs => format!("Cuts on the bar lines ({:.0} BPM) with a cut at every song section: faster in choruses and drops, slower in intros and verses. A first pass to refine by hand or with Claude.", b.bpm),
                 Some(b) => format!("Cuts on the bar lines of the song ({:.0} BPM), rotating through the takes that have footage there. A first pass to refine by hand or with Claude.", b.bpm),
                 None => "Cuts on the bar lines of the song once its beats are analysed (Sync again).".to_string(),
             }

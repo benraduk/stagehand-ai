@@ -160,6 +160,83 @@ pub fn from_answer(v: &Value, len_ms: u64, beats: Option<&Beats>) -> Result<Vec<
     Ok(out)
 }
 
+/// The bar line nearest `t` and its 1-based number, or `t` itself (bar 0) when there are no bars.
+fn snap(t: u64, beats: Option<&Beats>) -> (u64, usize) {
+    let downs: &[u64] = beats.map_or(&[], |b| &b.downbeats_ms[..]);
+    match (0..downs.len()).min_by_key(|&i| (downs[i] as i64 - t as i64).unsigned_abs()) {
+        Some(i) => (downs[i], i + 1),
+        None => (t, 0),
+    }
+}
+
+/// The shortest a section can be after an edit by hand.
+pub const MIN_SECTION_MS: u64 = 1_000;
+
+impl Sections {
+    fn edited(&mut self) {
+        if !self.source.ends_with("(edited)") && !self.source.is_empty() {
+            self.source = format!("{} (edited)", self.source);
+        }
+    }
+
+    /// Move the start of section `i` (not the first) to the bar line nearest `t`; the section
+    /// before it ends there. Refused when either would get shorter than [`MIN_SECTION_MS`].
+    pub fn move_start(&mut self, i: usize, t: u64, beats: Option<&Beats>) -> bool {
+        if i == 0 || i >= self.sections.len() {
+            return false;
+        }
+        let (t, bar) = snap(t, beats);
+        let (lo, hi) = (self.sections[i - 1].start_ms + MIN_SECTION_MS, self.sections[i].end_ms.saturating_sub(MIN_SECTION_MS));
+        if t < lo || t > hi || t == self.sections[i].start_ms {
+            return false;
+        }
+        self.sections[i - 1].end_ms = t;
+        self.sections[i].start_ms = t;
+        self.sections[i].start_bar = bar;
+        self.edited();
+        true
+    }
+
+    /// Split the section under `t` at the bar line nearest it. The new second half is labelled
+    /// like the first, with a prime ("Chorus 1'"), to be renamed. Returns its index.
+    pub fn split_at(&mut self, t: u64, beats: Option<&Beats>) -> Option<usize> {
+        let (t, bar) = snap(t, beats);
+        let i = self.sections.iter().position(|x| t >= x.start_ms + MIN_SECTION_MS && t + MIN_SECTION_MS <= x.end_ms)?;
+        let mut b = self.sections[i].clone();
+        b.start_ms = t;
+        b.start_bar = bar;
+        b.label = format!("{}'", b.label);
+        self.sections[i].end_ms = t;
+        self.sections.insert(i + 1, b);
+        self.edited();
+        Some(i + 1)
+    }
+
+    /// Join section `i` with the one after it, keeping the first one's name.
+    pub fn merge_next(&mut self, i: usize) -> bool {
+        if i + 1 >= self.sections.len() {
+            return false;
+        }
+        let b = self.sections.remove(i + 1);
+        self.sections[i].end_ms = b.end_ms;
+        self.edited();
+        true
+    }
+
+    /// Rename section `i`; its kind follows the new name.
+    pub fn rename(&mut self, i: usize, label: &str) -> bool {
+        let label = label.trim();
+        let Some(x) = self.sections.get_mut(i) else { return false };
+        if label.is_empty() || x.label == label {
+            return false;
+        }
+        x.label = label.to_string();
+        x.kind = kind_of(label, "");
+        self.edited();
+        true
+    }
+}
+
 /// The section containing `t`.
 pub fn at(s: &[Section], t: u64) -> Option<&Section> {
     s.iter().find(|x| t >= x.start_ms && t < x.end_ms)
@@ -199,6 +276,27 @@ mod tests {
         // a bar every 2 s from 0.5 s, 30 bars
         let d: Vec<u64> = (0..30).map(|i| 500 + i * 2_000).collect();
         Beats { bpm: 120.0, beats_ms: d.clone(), downbeats_ms: d, confidence: 0.9 }
+    }
+
+    #[test]
+    fn sections_can_be_fixed_by_hand() {
+        let b = beats();
+        let mut s = Sections { sections: from_answer(&json!({"sections": [
+            {"label": "Intro", "start_bar": 1}, {"label": "Verse 1", "start_bar": 5}, {"label": "Chorus 1", "start_bar": 13}
+        ]}), 60_000, Some(&b)).unwrap(), source: "gemini".into(), genre: String::new() };
+        // bar 5 starts at 8.5 s; drag it near bar 7 (12.5 s)
+        assert!(s.move_start(1, 12_300, Some(&b)));
+        assert_eq!((s.sections[0].end_ms, s.sections[1].start_ms, s.sections[1].start_bar), (12_500, 12_500, 7));
+        assert_eq!(s.source, "gemini (edited)");
+        assert!(!s.move_start(0, 5_000, Some(&b)), "the first section always starts the song");
+        assert!(!s.move_start(1, 30_000, Some(&b)), "not past the next section");
+        let k = s.split_at(40_000, Some(&b)).unwrap();
+        assert_eq!((s.sections[k].label.as_str(), s.sections[k].start_ms, s.sections[k - 1].end_ms), ("Chorus 1'", 40_500, 40_500));
+        assert!(s.rename(k, "Drop 2"));
+        assert_eq!(s.sections[k].kind, "drop");
+        assert!(s.merge_next(k - 1));
+        assert_eq!((s.sections.len(), s.sections[2].label.as_str(), s.sections[2].end_ms), (3, "Chorus 1", 60_000));
+        assert!(!s.merge_next(2));
     }
 
     #[test]

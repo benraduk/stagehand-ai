@@ -79,6 +79,12 @@ pub struct Editor {
     pub bars_per_shot: f32,
     /// The song's beats (music projects), for auto-cut and the ruler.
     pub beats: Option<stagehand_core::beats::Beats>,
+    /// The song's sections (music projects), from Gemini or fixed by hand.
+    pub sections: Option<stagehand_core::sections::Sections>,
+    /// Gemini is listening to the song.
+    pub finding_sections: bool,
+    /// A section boundary being dragged on the ruler band: the section whose start moves.
+    pub sec_drag: Option<usize>,
     pub max_shot_s: f32,
     pub silence_ms: f32,
     pub follow: bool,
@@ -135,6 +141,9 @@ impl Editor {
             min_shot_s: 3.5,
             bars_per_shot: 2.0,
             beats: None,
+            sections: None,
+            finding_sections: false,
+            sec_drag: None,
             max_shot_s: 9.0,
             silence_ms: 700.0,
             follow: true,

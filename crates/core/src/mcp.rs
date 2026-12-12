@@ -140,7 +140,7 @@ fn tools() -> Value {
       },
       {
         "name": "auto_cut",
-        "description": "Offline first pass: rotate through the cameras, cutting on sentence starts with shots between min_s and max_s. In music projects it cuts on bar lines instead, every `bars` bars, picking the take that covers each stretch best. Good as a base to refine with set_edit.",
+        "description": "Offline first pass: rotate through the cameras, cutting on sentence starts with shots between min_s and max_s. In music projects it cuts on bar lines instead, every `bars` bars, picking the take that covers each stretch best; when the song has sections (get_song), every section starts on a cut and the pace follows it (half `bars` in high-energy sections such as choruses and drops, double in quiet ones such as intros and verses). Good as a base to refine with set_edit.",
         "inputSchema": {"type":"object","properties":{
           "project":{"type":"string"},
           "bars":{"type":"integer","description":"Music projects: bars per shot (default 2)."},
@@ -765,7 +765,9 @@ fn tool_auto_cut(args: &Value) -> Result<Value, String> {
             None if p.grouped() => (crate::project::Level::Song, format!("Cut between the groups on the bar lines, every {bars} bars")),
             None => (crate::project::Level::Song, format!("Cut on the bar lines, every {bars} bars")),
         };
-        if !p.bar_cut(level, &b, bars) {
+        let secs = crate::sections::load(&l.dir).map(|x| x.sections).unwrap_or_default();
+        let what = if secs.is_empty() { what } else { format!("{what} as a base: a cut at each song section, faster in high-energy sections and slower in quiet ones") };
+        if !p.bar_cut(level, &b, bars, &secs) {
             return Err("No takes are placed on the song yet.".into());
         }
         return Ok(text_result(publish(&l, &p, &what)?));

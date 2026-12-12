@@ -12,6 +12,7 @@ mod menu;
 mod modals;
 mod native;
 mod player;
+mod sections_ui;
 mod state;
 mod theme;
 mod timeline;
