@@ -8,7 +8,8 @@ use crate::engine;
 use crate::home::ellipsize;
 use crate::state::Tab;
 use crate::theme::*;
-use stagehand_core::project::letter;
+use stagehand_core::master_project;
+use stagehand_core::project::{letter, SyncStatus};
 use stagehand_core::sync::GOOD_SCORE;
 
 impl App {
@@ -196,6 +197,9 @@ impl App {
     }
 
     fn tab_sync(&mut self, ctx: &egui::Context, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        if self.ed.as_ref().unwrap().project.has_master() {
+            return self.tab_sync_music(ctx, ui, x, y, w);
+        }
         section_title(ui, pos2(x, y), "Camera sync");
         y += 22.0;
         for l in wrap_lines(ui, "Cameras are lined up by listening for the same sound in each file. If one looks off, nudge it by eye against the waveform in the timeline.", font(12.0), w, 5) {
@@ -282,8 +286,125 @@ impl App {
         y + 24.0
     }
 
+    /// Music projects: every take against the song, with what the sync found and a way to fix it.
+    fn tab_sync_music(&mut self, ctx: &egui::Context, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        section_title(ui, pos2(x, y), "Sync to the song");
+        y += 22.0;
+        let (song, song_ms) = {
+            let m = self.ed.as_ref().unwrap().project.master.clone().unwrap_or_default();
+            (std::path::Path::new(&m.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), m.duration_ms)
+        };
+        let nm = ellipsize(ui, &format!("Song: {song} ({})", master_project::clock(song_ms as i64)), font(12.0), w);
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &nm, font(12.0), LABEL);
+        y += 22.0;
+        for l in wrap_lines(ui, "The song is the clock and the only sound. Each take is matched to it by ear. A take that fits more than one place (a repeated chorus) or fits nowhere stays hidden until you place it.", font(12.0), w, 5) {
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(12.0), MUTED);
+            y += 17.0;
+        }
+        y += 8.0;
+        let busy = self.ed.as_ref().unwrap().syncing.is_some();
+        let txt = if busy { "Syncing…" } else { "Sync again" };
+        let bw = text_w(ui, txt, bold(13.0)) + 30.0 + 25.0;
+        if primary(ui, Id::new("s_resync"), Rect::from_min_size(pos2(x, y), vec2(bw, 34.0)), txt, Some(&self.icons), "sync").clicked() && !busy {
+            self.resync(ctx);
+        }
+        y += 34.0 + 18.0;
+
+        let frame_ms = {
+            let fps = self.ed.as_ref().unwrap().project.angles.iter().map(|a| a.fps).fold(0.0f32, f32::max).max(1.0);
+            (1000.0 / fps as f64).round() as i64
+        };
+        let n = self.ed.as_ref().unwrap().project.angles.len();
+        let mut place: Option<(usize, i64)> = None;
+        let mut auto_again: Option<usize> = None;
+        for i in 0..n {
+            let a = self.ed.as_ref().unwrap().project.angles[i].clone();
+            let covered: u64 = a.coverage.iter().map(|(s, e)| e - s).sum();
+            let pct = if song_ms > 0 { 100.0 * covered as f64 / song_ms as f64 } else { 0.0 };
+            let ambiguous = a.sync_status == SyncStatus::Ambiguous;
+            let h = 112.0 + if ambiguous { 34.0 } else { 0.0 };
+            let card = Rect::from_min_size(pos2(x, y), vec2(w, h));
+            fill(ui, card, 12, PANEL2);
+            border(ui, card, 12, if a.sync_status.usable() { LINE } else { hex(0xe6a24d) });
+            let b = Rect::from_min_size(card.min + vec2(12.0, 12.0), vec2(22.0, 20.0));
+            fill(ui, b, 6, angle_color(i));
+            label(ui, b.center(), Align2::CENTER_CENTER, &letter(i), bold(12.0), hex(0x1b1a19));
+            let nm = ellipsize(ui, &a.name, bold(13.0), w - 150.0);
+            label(ui, pos2(b.right() + 10.0, b.center().y), Align2::LEFT_CENTER, &nm, bold(13.0), TEXT);
+            let (st, col) = match a.sync_status {
+                SyncStatus::Confident => ("synced", OK),
+                SyncStatus::Manual => ("placed by hand", MUTED),
+                SyncStatus::Ambiguous => ("pick a place", hex(0xe6a24d)),
+                SyncStatus::Failed => (if a.has_audio { "no match" } else { "no audio" }, hex(0xe6a24d)),
+                SyncStatus::Unsynced => ("not synced yet", MUTED),
+            };
+            label(ui, pos2(card.right() - 12.0, b.center().y), Align2::RIGHT_CENTER, st, font(11.5), col);
+            let line = if a.sync_status == SyncStatus::Failed {
+                "No place in the song matches. Nudge it in by hand.".to_string()
+            } else {
+                format!("Starts {} · drift {:+.0} ppm · covers {:.0}%", master_project::clock(a.offset_ms), a.drift_ppm, pct)
+            };
+            label(ui, pos2(card.left() + 14.0, card.top() + 54.0), Align2::LEFT_CENTER, &line, mono(11.5), LABEL);
+            let mut by = card.top() + 70.0;
+            if ambiguous {
+                // one button per place the take could belong
+                let k = a.candidates.len().clamp(1, 3);
+                let cw = (w - 24.0 - (k as f32 - 1.0) * 6.0) / k as f32;
+                for (j, c) in a.candidates.iter().take(3).enumerate() {
+                    let r = Rect::from_min_size(pos2(card.left() + 12.0 + j as f32 * (cw + 6.0), by), vec2(cw, 28.0));
+                    if pill(ui, Id::new(("cand", i, j)), r, &format!("Use {}", master_project::clock(c.offset_ms)), false, true, true).clicked() {
+                        place = Some((i, c.offset_ms));
+                    }
+                }
+                by += 34.0;
+            }
+            let _ = by;
+            let labels = [("−100ms", -100i64), ("−1f", -frame_ms), ("+1f", frame_ms), ("+100ms", 100)];
+            let nbw = (w - 24.0 - 3.0 * 6.0) / 4.0;
+            for (j, (lab, d)) in labels.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(card.left() + 12.0 + j as f32 * (nbw + 6.0), card.bottom() - 12.0 - 28.0), vec2(nbw, 28.0));
+                if pill(ui, Id::new(("nudge", i, j)), r, lab, false, true, true).clicked() {
+                    place = Some((i, a.offset_ms + d));
+                }
+            }
+            if a.sync_status == SyncStatus::Manual {
+                let r = Rect::from_min_size(pos2(card.right() - 12.0 - 70.0, card.top() + 44.0), vec2(70.0, 20.0));
+                let resp = ui.interact(r, Id::new(("unmanual", i)), Sense::click());
+                label(ui, r.center(), Align2::CENTER_CENTER, "Auto again", font(11.0), if resp.hovered() { ACCENT2 } else { MUTED });
+                if resp.clicked() {
+                    auto_again = Some(i);
+                }
+            }
+            y += h + 10.0;
+        }
+        if let Some((i, off)) = place {
+            self.place_take(i, off);
+        }
+        if let Some(i) = auto_again {
+            self.ed.as_mut().unwrap().commit(|p| master_project::unplace(p, i));
+            self.resync(ctx);
+        }
+        y
+    }
+
+    /// Music projects: put a take at `offset_ms` on the song by hand and record it in sync.json.
+    pub fn place_take(&mut self, i: usize, offset_ms: i64) {
+        let Some(ed) = &mut self.ed else { return };
+        ed.commit(|p| master_project::place(p, i, offset_ms));
+        ed.save();
+        if let Ok(r) = master_project::current_report(&ed.dir, &ed.project) {
+            let f = master_project::report_file(&ed.dir);
+            let _ = stagehand_core::store::write_json(&f, &r);
+            self.sync_mtime = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
+        }
+    }
+
     /// Move a camera on the timeline by `delta` ms and remember it was set by hand.
     pub fn nudge_camera(&mut self, i: usize, delta: i64) {
+        if self.ed.as_ref().map_or(false, |ed| ed.project.has_master()) {
+            let off = self.ed.as_ref().unwrap().project.angles[i].offset_ms;
+            return self.place_take(i, off + delta);
+        }
         let Some(ed) = &mut self.ed else { return };
         let mut shift = 0i64;
         ed.commit(|p| {

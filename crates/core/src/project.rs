@@ -365,7 +365,8 @@ impl Project {
 
     /// Show `angle` for `[a, b)`: splits at both ends and re-labels the shots inside. Gaps stay gaps.
     pub fn assign(&mut self, a: u64, b: u64, angle: usize) {
-        if b <= a || angle >= self.angles.len() {
+        // a take that is not placed on the song yet can never go on screen
+        if b <= a || !self.usable(angle) {
             return;
         }
         self.split_at(a);
@@ -740,6 +741,17 @@ mod tests {
         p.angles[2].sync_status = SyncStatus::Manual;
         p.assign(150_000, 170_000, 2);
         assert!(p.plan().video.iter().any(|v| v.angle == 2 && v.t_ms == 150_000 && v.src_ms == 0));
+    }
+
+    #[test]
+    fn an_unplaced_take_cannot_be_put_on_screen() {
+        let mut p = Project { master: Some(Master { path: "song.wav".into(), duration_ms: 10_000, ..Default::default() }), ..Default::default() };
+        for st in [SyncStatus::Confident, SyncStatus::Ambiguous] {
+            p.angles.push(Angle { duration_ms: 10_000, sync_status: st, has_audio: true, ..Default::default() });
+        }
+        p.reset_edit(0);
+        p.assign(2_000, 4_000, 1);
+        assert!(p.segs.iter().all(|s| s.angle == 0), "{:?}", p.segs);
     }
 
     #[test]

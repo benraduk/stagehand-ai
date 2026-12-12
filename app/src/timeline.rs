@@ -101,6 +101,24 @@ impl App {
 
         // program lane
         fill_clip(&clip, prog, 7, alpha(BG, 0.8));
+        // music projects: the song's waveform runs under the edit, since it is the clock and the sound
+        if let Some(wave) = &self.ed.as_ref().unwrap().master_wave {
+            let lane_clip = ui.painter().with_clip_rect(prog.intersect(clip.clip_rect()));
+            let (base, maxh) = (prog.bottom() - 2.0, prog.height() * 0.8);
+            let px_ms = 1000.0 / pps as f64;
+            let mut x = lane_left.max(prog.left());
+            while x < lane_right {
+                let t0 = view_t0 + ((x - lane_left) as f64) * px_ms;
+                let s0 = (t0 / WAVE_STEP_MS as f64).floor().max(0.0) as usize;
+                let s1 = ((t0 + px_ms * 2.0) / WAVE_STEP_MS as f64).ceil().max(0.0) as usize;
+                if s0 >= wave.len() {
+                    break;
+                }
+                let m = wave[s0..s1.clamp(s0 + 1, wave.len())].iter().copied().max().unwrap_or(0) as f32 / 255.0;
+                lane_clip.vline(x, base - (m * m * maxh).max(0.5)..=base, Stroke::new(1.6, alpha(Color32::WHITE, 0.14)));
+                x += 2.0;
+            }
+        }
         for &(a, b) in &gaps {
             let (xa, xb) = (x_of(a as f64).max(lane_left), x_of(b as f64).min(lane_right));
             if xb > xa {
@@ -210,6 +228,13 @@ impl App {
                     tile_clip.rect_stroke(r, r_(4), Stroke::new(2.0, angle_color(k)), egui::StrokeKind::Inside);
                     tile_clip.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 3.0)), 0.0, angle_color(k));
                 }
+            }
+            // music projects: a take that is not placed yet is shown faded, with why
+            let status = self.ed.as_ref().unwrap().project.angles[k].sync_status;
+            if self.ed.as_ref().unwrap().project.has_master() && !status.usable() {
+                tile_clip.rect_filled(foot, 0.0, alpha(hex(0x141312), 0.6));
+                let why = if status == stagehand_core::project::SyncStatus::Ambiguous { "fits more than one place: pick in Sync" } else { "not synced to the song: place it in Sync" };
+                tile_clip.text(foot.center(), Align2::CENTER_CENTER, why, font(11.5), hex(0xe6a24d));
             }
             // a paint in progress
             if let Some(Drag::Paint { angle, from, to }) = &drag {
