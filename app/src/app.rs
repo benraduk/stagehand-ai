@@ -50,6 +50,9 @@ pub struct HomeState {
     /// Camera files chosen so far for a new project.
     pub staged: Vec<String>,
     pub transcribe: bool,
+    /// When the project list was last read (it is re-read while home is showing, so a drive
+    /// plugged in or out shows up on its own).
+    pub listed_at: Option<Instant>,
 }
 
 pub struct App {
@@ -91,7 +94,7 @@ impl App {
             rx,
             ed: None,
             player: PlayerView::new(),
-            home: HomeState { models: Vec::new(), model_idx: 0, projects: Vec::new(), drag_over: false, model_open: false, model_dl: None, staged: Vec::new(), transcribe: true },
+            home: HomeState { models: Vec::new(), model_idx: 0, projects: Vec::new(), drag_over: false, model_open: false, model_dl: None, staged: Vec::new(), transcribe: true, listed_at: None },
             modal: Modal::None,
             toast: None,
             claude_seen: None,
@@ -132,6 +135,7 @@ impl App {
             }
         }
         self.home.projects = store::list();
+        self.home.listed_at = Some(Instant::now());
     }
 
     pub fn mcp_path() -> String {
@@ -145,11 +149,30 @@ impl App {
             Ok(p) => p,
             Err(e) => return self.toast(e),
         };
-        // cameras that moved: ask for each once
+        // files on a drive that is not connected: say which drive rather than asking for each file
+        let all_paths: Vec<String> = project.angles.iter().map(|a| a.path.clone()).chain(project.master.iter().map(|m| m.path.clone())).collect();
+        if let Some(vol) = all_paths.iter().find_map(|p| store::missing_volume(Path::new(p))) {
+            return self.toast(format!("Connect the drive “{vol}”: this project's footage is on it"));
+        }
+        // files that moved: ask once, then look for the rest in the folders already chosen
+        let mut hints: Vec<PathBuf> = Vec::new();
+        let find = |hints: &[PathBuf], old: &str| -> Option<String> {
+            let name = Path::new(old).file_name()?;
+            hints.iter().map(|h| h.join(name)).find(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())
+        };
+        let mut relinked = 0;
         for i in 0..project.angles.len() {
             if !Path::new(&project.angles[i].path).exists() {
+                if let Some(p) = find(&hints, &project.angles[i].path) {
+                    project.angles[i].path = p;
+                    relinked += 1;
+                    continue;
+                }
                 self.toast(format!("“{}” moved. Choose it again.", project.angles[i].name));
                 let Some(p) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "m4v"]).pick_file() else { return };
+                if let Some(d) = p.parent() {
+                    hints.push(d.to_path_buf());
+                }
                 let p = p.to_string_lossy().into_owned();
                 if native::probe(&p).is_err() {
                     return self.toast("That file could not be read");
@@ -159,10 +182,18 @@ impl App {
         }
         if let Some(m) = project.master.as_mut() {
             if !Path::new(&m.path).exists() {
-                self.toast("The song moved. Choose it again.");
-                let Some(p) = rfd::FileDialog::new().add_filter("Song", &["wav", "aif", "aiff", "flac", "mp3", "m4a"]).pick_file() else { return };
-                m.path = p.to_string_lossy().into_owned();
+                if let Some(p) = find(&hints, &m.path) {
+                    m.path = p;
+                    relinked += 1;
+                } else {
+                    self.toast("The song moved. Choose it again.");
+                    let Some(p) = rfd::FileDialog::new().add_filter("Song", &["wav", "aif", "aiff", "flac", "mp3", "m4a"]).pick_file() else { return };
+                    m.path = p.to_string_lossy().into_owned();
+                }
             }
+        }
+        if relinked > 0 {
+            self.toast(format!("Found {relinked} more moved file{} in the same folder", if relinked == 1 { "" } else { "s" }));
         }
         let _ = store::save_project(&dir, &project);
         let words = if project.transcribed { store::load_transcript(&dir).map(|t| t.words).unwrap_or_default() } else { Vec::new() };
@@ -815,6 +846,12 @@ impl eframe::App for App {
             if image::save_buffer(&path, &rgba, img.width() as u32, img.height() as u32, image::ColorType::Rgba8).is_ok() {
                 self.toast(format!("Saved {path}"));
             }
+        }
+        // home: notice drives coming and going
+        if self.ed.is_none() && self.home.listed_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3)) {
+            self.home.projects = store::list();
+            self.home.listed_at = Some(Instant::now());
+            ctx.request_repaint_after(Duration::from_secs(3));
         }
         // dropped files
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());

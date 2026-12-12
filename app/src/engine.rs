@@ -71,6 +71,7 @@ pub fn create_project(paths: &[String]) -> Result<(PathBuf, Project), String> {
     let mut proj = Project { id: new_id("p"), title, created_ms: now_ms(), audio: angles.iter().position(|a| a.has_audio).unwrap_or(0), angles, ..Project::default() };
     proj.export.dir = default_export_dir();
     store::save_project(&dir, &proj)?;
+    store::remember(&dir, &proj);
     Ok((dir, proj))
 }
 

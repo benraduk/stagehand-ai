@@ -194,6 +194,7 @@ impl App {
                     if matches!(p.extension().and_then(|s| s.to_str()), Some("stagehand")) && stagehand_core::store::project_file(p).exists() {
                         let _ = std::fs::remove_dir_all(p);
                     }
+                    stagehand_core::store::forget(p);
                     self.modal = Modal::None;
                     self.refresh_home();
                 }

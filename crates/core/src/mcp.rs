@@ -265,6 +265,10 @@ fn tool_list_projects() -> Result<Value, String> {
     }
     let mut s = String::new();
     for p in all {
+        if let Some(vol) = &p.offline {
+            s.push_str(&format!("{} · \"{}\" · offline: on the drive \"{vol}\", which is not connected\n", p.id, p.title));
+            continue;
+        }
         s.push_str(&format!("{} · \"{}\" · {} cameras · {} · {} shots{}\n", p.id, p.title, p.angles, fmt_ts(p.duration_ms), p.shots, if p.transcribed { "" } else { " · transcribing" }));
     }
     Ok(text_result(s))
@@ -832,6 +836,48 @@ mod tests {
 
         let t = call_tool("sync_to_master", &q)["content"][0]["text"].as_str().unwrap().to_string();
         assert!(t.contains("manual"), "hand placement survives a re-sync: {t}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn projects_can_live_anywhere() {
+        let _g = HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("sh-lib-{}", new_id("")));
+        std::env::set_var("STAGEHAND_HOME", tmp.join("home"));
+        let mk = |dir: &Path, title: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            let p = Project { id: new_id("p"), title: title.into(), ..Default::default() };
+            store::save_project(dir, &p).unwrap();
+            p
+        };
+        // new projects go to the chosen folder (e.g. a Thunderbolt drive)
+        let drive = tmp.join("drive/Projects");
+        std::fs::create_dir_all(&drive).unwrap();
+        store::set_save_dir(Some(&drive));
+        let d1 = store::unique_dir("Monsters MIXED");
+        assert!(d1.starts_with(&drive), "{d1:?}");
+        mk(&d1, "Monsters MIXED");
+        // a project opened from anywhere is remembered
+        let d2 = tmp.join("elsewhere/Gig.stagehand");
+        let p2 = mk(&d2, "Gig");
+        store::mark_current(&d2);
+        let titles: Vec<String> = store::list().into_iter().map(|s| s.title).collect();
+        assert!(titles.contains(&"Monsters MIXED".to_string()) && titles.contains(&"Gig".to_string()), "{titles:?}");
+        assert_eq!(store::resolve(Some("gig")).unwrap(), d2);
+        // a folder that was deleted drops out; one on an unplugged drive is listed as offline
+        std::fs::remove_dir_all(&d2).unwrap();
+        assert!(!store::list().iter().any(|s| s.title == "Gig"));
+        store::remember(Path::new("/Volumes/No Such Drive 12345/Old.stagehand"), &Project { id: "pold".into(), title: "Old".into(), ..Default::default() });
+        let l = store::list();
+        let old = l.iter().find(|s| s.title == "Old").expect("offline project listed");
+        assert_eq!(old.offline.as_deref(), Some("No Such Drive 12345"));
+        assert!(store::resolve(Some("Old")).is_err(), "an offline project cannot be opened");
+        let t = call_tool("list_projects", &json!({}))["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(t.contains("offline"), "{t}");
+        // the chosen folder vanishing (drive unplugged) falls back to the default
+        store::set_save_dir(Some(Path::new("/Volumes/No Such Drive 12345/Projects")));
+        assert_eq!(store::save_dir(), store::home());
+        let _ = p2;
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -112,6 +112,7 @@ pub fn create_in(dir: Option<PathBuf>, master: &Path, takes: &[PathBuf], probe: 
     };
     p.reset_edit(0);
     store::save_project(&dir, &p)?;
+    store::remember(&dir, &p);
     Ok((dir, p))
 }
 

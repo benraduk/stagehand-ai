@@ -25,9 +25,99 @@ pub fn home() -> PathBuf {
     PathBuf::from(h).join("Stagehand Projects")
 }
 
-/// A new, unused project folder for `title` under [`home`].
+// ───────── where projects live
+//
+// `home()` holds the app's own small files (the library index, which project is open) and is the
+// default place for new projects. Projects can live anywhere, an external drive included: the
+// library remembers each one so it can be listed (or shown as offline while its drive is away).
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct Library {
+    /// Where new projects go; `None`: [`home`].
+    #[serde(default)]
+    pub save_dir: Option<String>,
+    /// Every project this Mac has made or opened, most recent first.
+    #[serde(default)]
+    pub known: Vec<Known>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Known {
+    pub dir: String,
+    pub id: String,
+    pub title: String,
+}
+
+fn library_file() -> PathBuf {
+    home().join("library.json")
+}
+
+pub fn load_library() -> Library {
+    read_json(&library_file()).unwrap_or_default()
+}
+
+fn save_library(l: &Library) {
+    let _ = std::fs::create_dir_all(home());
+    let _ = write_json(&library_file(), l);
+}
+
+/// Where new projects are made: the folder the user chose, if it is there, else [`home`].
+pub fn save_dir() -> PathBuf {
+    load_library().save_dir.map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(home)
+}
+
+/// The folder the user chose for new projects (it may be on a drive that is not connected now).
+pub fn chosen_save_dir() -> Option<PathBuf> {
+    load_library().save_dir.map(PathBuf::from)
+}
+
+pub fn set_save_dir(dir: Option<&Path>) {
+    let mut l = load_library();
+    l.save_dir = dir.map(|d| d.to_string_lossy().into_owned());
+    save_library(&l);
+}
+
+/// Add (or move to the front) a project in the library.
+pub fn remember(dir: &Path, p: &Project) {
+    let mut l = load_library();
+    let k = Known { dir: dir.to_string_lossy().into_owned(), id: p.id.clone(), title: p.title.clone() };
+    if l.known.first() == Some(&k) {
+        return;
+    }
+    l.known.retain(|x| x.dir != k.dir);
+    l.known.insert(0, k);
+    l.known.truncate(500);
+    save_library(&l);
+}
+
+pub fn forget(dir: &Path) {
+    let mut l = load_library();
+    let d = dir.to_string_lossy();
+    let before = l.known.len();
+    l.known.retain(|x| x.dir != d);
+    if l.known.len() != before {
+        save_library(&l);
+    }
+}
+
+/// The drive a path lives on, when that drive is not connected (macOS mounts them under /Volumes).
+pub fn missing_volume(dir: &Path) -> Option<String> {
+    let mut parts = dir.components();
+    let first = parts.next()?;
+    let second = parts.next()?;
+    let third = parts.next()?;
+    let is_volumes = matches!(first, std::path::Component::RootDir) && second.as_os_str() == "Volumes";
+    let vol = Path::new("/Volumes").join(third.as_os_str());
+    (is_volumes && !vol.exists()).then(|| third.as_os_str().to_string_lossy().into_owned())
+}
+
+/// A new, unused project folder for `title` in [`save_dir`].
 pub fn unique_dir(title: &str) -> PathBuf {
-    let base = home();
+    unique_dir_in(&save_dir(), title)
+}
+
+/// A new, unused project folder for `title` in `base`.
+pub fn unique_dir_in(base: &Path, title: &str) -> PathBuf {
     let s = crate::project::slug(title);
     let mut i = 1;
     loop {
@@ -108,14 +198,36 @@ pub struct Summary {
     pub transcribed: bool,
     pub modified_ms: u64,
     pub missing: usize,
+    /// The project is on a drive that is not connected: only `dir`, `id`, `title` are known.
+    #[serde(default)]
+    pub offline: Option<String>,
 }
 
+fn project_dirs_in(base: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(base) else { return Vec::new() };
+    rd.flatten().map(|e| e.path()).filter(|d| d.extension().and_then(|s| s.to_str()) == Some(EXT)).collect()
+}
+
+/// Every project: those in [`home`] and the save folder, plus every one the library knows,
+/// wherever it is. Projects on a drive that is not connected come back with `offline` set.
 pub fn list() -> Vec<Summary> {
+    let lib = load_library();
+    let mut dirs: Vec<PathBuf> = project_dirs_in(&home());
+    if let Some(sd) = &lib.save_dir {
+        dirs.extend(project_dirs_in(Path::new(sd)));
+    }
+    dirs.extend(lib.known.iter().map(|k| PathBuf::from(&k.dir)));
+    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(home()) else { return out };
-    for e in rd.flatten() {
-        let dir = e.path();
-        if dir.extension().and_then(|s| s.to_str()) != Some(EXT) {
+    for dir in dirs {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        if !project_file(&dir).exists() {
+            // a known project whose drive is away: list it so the user knows where it went
+            if let (Some(vol), Some(k)) = (missing_volume(&dir), lib.known.iter().find(|k| Path::new(&k.dir) == dir)) {
+                out.push(Summary { dir: k.dir.clone(), id: k.id.clone(), title: k.title.clone(), angles: 0, duration_ms: 0, shots: 0, transcribed: true, modified_ms: 0, missing: 0, offline: Some(vol) });
+            }
             continue;
         }
         let Ok(p) = load_project(&dir) else { continue };
@@ -135,6 +247,7 @@ pub fn list() -> Vec<Summary> {
             transcribed: p.transcribed,
             modified_ms,
             missing: p.angles.iter().filter(|a| !Path::new(&a.path).exists()).count(),
+            offline: None,
         });
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
@@ -150,7 +263,7 @@ pub fn resolve(which: Option<&str>) -> Result<PathBuf, String> {
             return Ok(p);
         }
     }
-    let all = list();
+    let all: Vec<Summary> = list().into_iter().filter(|s| s.offline.is_none()).collect();
     if all.is_empty() {
         return Err("No Stagehand projects yet. Open Stagehand and drop your camera files in first.".into());
     }
@@ -180,6 +293,9 @@ pub fn resolve(which: Option<&str>) -> Result<PathBuf, String> {
 pub fn mark_current(dir: &Path) {
     let _ = std::fs::create_dir_all(home());
     let _ = std::fs::write(home().join("current"), dir.to_string_lossy().as_bytes());
+    if let Ok(p) = load_project(dir) {
+        remember(dir, &p);
+    }
 }
 
 /// The MCP server stamps this on every call so the app can show "Claude connected".

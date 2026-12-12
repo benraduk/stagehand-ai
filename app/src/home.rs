@@ -85,6 +85,10 @@ impl App {
         let mut picked: Vec<String> = Vec::new();
         let mut start = false;
         let mut unstage: Option<usize> = None;
+        let mut open_other = false;
+        let mut change_dir = false;
+        let mut reset_dir = false;
+        let mut offline_click: Option<String> = None;
 
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
@@ -222,9 +226,37 @@ impl App {
             }
             y += 29.0 + 34.0;
 
-            // projects
+            // projects, and where new ones are saved
             section_title(ui, pos2(left, y), "Projects");
-            y += 14.0 + 12.0;
+            let ow = text_w(ui, "Open project…", font(12.0)) + 22.0;
+            let orect = Rect::from_min_size(pos2(left + wrap_w - ow, y - 6.0), vec2(ow, 24.0));
+            if pill(ui, Id::new("open_proj"), orect, "Open project…", false, true, true).on_hover_text("Open a Stagehand project folder from anywhere, an external drive included").clicked() {
+                open_other = true;
+            }
+            y += 14.0 + 10.0;
+            let chosen = stagehand_core::store::chosen_save_dir();
+            let now = stagehand_core::store::save_dir();
+            let shown = now.to_string_lossy().replace(&std::env::var("HOME").unwrap_or_default(), "~");
+            let mut where_txt = format!("New projects are saved in {shown}");
+            if let Some(c) = &chosen {
+                if *c != now {
+                    where_txt = format!("{} is not connected, so new projects go to {shown}", c.to_string_lossy());
+                }
+            }
+            let where_txt = ellipsize(ui, &where_txt, font(12.0), wrap_w - 200.0);
+            label(ui, pos2(left + 2.0, y + 10.0), Align2::LEFT_CENTER, &where_txt, font(12.0), MUTED);
+            let cx0 = left + 2.0 + text_w(ui, &where_txt, font(12.0)) + 10.0;
+            let cw0 = text_w(ui, "Change…", font(12.0)) + 22.0;
+            if pill(ui, Id::new("save_dir"), Rect::from_min_size(pos2(cx0, y - 1.0), vec2(cw0, 22.0)), "Change…", false, true, true).on_hover_text("Choose where new projects (and their proxies) are saved, e.g. a Thunderbolt drive").clicked() {
+                change_dir = true;
+            }
+            if chosen.is_some() {
+                let rw = text_w(ui, "Use default", font(12.0)) + 22.0;
+                if pill(ui, Id::new("save_dir_reset"), Rect::from_min_size(pos2(cx0 + cw0 + 6.0, y - 1.0), vec2(rw, 22.0)), "Use default", false, true, true).clicked() {
+                    reset_dir = true;
+                }
+            }
+            y += 22.0 + 14.0;
             if self.home.projects.is_empty() {
                 label(ui, pos2(left + 2.0, y + 8.0), Align2::LEFT_CENTER, "Nothing yet. Drop your camera files above to start.", font(13.0), MUTED);
                 y += 24.0;
@@ -235,7 +267,7 @@ impl App {
                 let mut row_h = 0.0;
                 for (i, p) in self.home.projects.iter().enumerate() {
                     let (col, row) = (i % cols, i / cols);
-                    let extra = (!p.transcribed) as i32 + (p.missing > 0) as i32;
+                    let extra = (!p.transcribed) as i32 + (p.missing > 0) as i32 + p.offline.is_some() as i32;
                     let h = 14.0 + 20.0 + 18.0 + extra as f32 * 18.0 + 14.0;
                     row_h = f32::max(row_h, h);
                     let rect = Rect::from_min_size(pos2(left + col as f32 * (cw + 12.0), y + row as f32 * (row_h + 12.0)), vec2(cw, h));
@@ -245,9 +277,17 @@ impl App {
                     let tw = rect.width() - 50.0;
                     let title = ellipsize(ui, &p.title, bold(14.0), tw);
                     label(ui, pos2(rect.left() + 16.0, rect.top() + 24.0), Align2::LEFT_CENTER, &title, bold(14.0), TEXT);
-                    let sub = format!("{} camera{} · {} · {} shot{}", p.angles, if p.angles == 1 { "" } else { "s" }, fmt_long(p.duration_ms as f64), p.shots, if p.shots == 1 { "" } else { "s" });
+                    let sub = if p.offline.is_some() {
+                        ellipsize(ui, &p.dir, font(12.0), tw)
+                    } else {
+                        format!("{} camera{} · {} · {} shot{}", p.angles, if p.angles == 1 { "" } else { "s" }, fmt_long(p.duration_ms as f64), p.shots, if p.shots == 1 { "" } else { "s" })
+                    };
                     label(ui, pos2(rect.left() + 16.0, rect.top() + 46.0), Align2::LEFT_CENTER, &sub, font(12.0), MUTED);
                     let mut yy = rect.top() + 64.0;
+                    if let Some(vol) = &p.offline {
+                        label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, &format!("Drive “{vol}” not connected"), font(12.0), MUTED);
+                        yy += 18.0;
+                    }
                     if !p.transcribed {
                         label(ui, pos2(rect.left() + 16.0, yy), Align2::LEFT_CENTER, "No transcript", font(12.0), WARN);
                         yy += 18.0;
@@ -264,10 +304,13 @@ impl App {
                     if over {
                         self.icons.paint(ui, "x", Rect::from_center_size(x.center(), vec2(16.0, 16.0)), if xr.hovered() { DANGER_HOVER } else { MUTED });
                     }
-                    if xr.clicked() {
+                    if xr.clicked() && p.offline.is_none() {
                         delete = Some((p.dir.clone(), p.title.clone()));
                     } else if resp.clicked() {
-                        open = Some(p.dir.clone().into());
+                        match &p.offline {
+                            Some(vol) => offline_click = Some(vol.clone()),
+                            None => open = Some(p.dir.clone().into()),
+                        }
                     }
                 }
                 let rows = (self.home.projects.len() + cols - 1) / cols;
@@ -287,6 +330,32 @@ impl App {
         if start {
             let files = self.home.staged.clone();
             self.start_import(ctx, files);
+        }
+        if open_other {
+            if let Some(d) = rfd::FileDialog::new().set_title("Open a Stagehand project").pick_folder() {
+                // the project folder itself, or a folder holding one project
+                let dir = if stagehand_core::store::project_file(&d).exists() {
+                    Some(d)
+                } else {
+                    std::fs::read_dir(&d).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| stagehand_core::store::project_file(p).exists()))
+                };
+                match dir {
+                    Some(dir) => open = Some(dir),
+                    None => self.toast("That folder is not a Stagehand project"),
+                }
+            }
+        }
+        if change_dir {
+            if let Some(d) = rfd::FileDialog::new().set_title("Save new projects in").pick_folder() {
+                stagehand_core::store::set_save_dir(Some(&d));
+                self.toast(format!("New projects will be saved in {}", d.display()));
+            }
+        }
+        if reset_dir {
+            stagehand_core::store::set_save_dir(None);
+        }
+        if let Some(vol) = offline_click {
+            self.toast(format!("Connect the drive “{vol}” to open this project"));
         }
         if let Some(dir) = open {
             self.open_project(ctx, dir);
