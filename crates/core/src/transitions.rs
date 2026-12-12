@@ -512,6 +512,23 @@ mod tests {
     }
 
     #[test]
+    fn a_recut_keeps_transitions_on_cuts_that_survive() {
+        // bar lines every 2 s from 0.5 s: not on 25 fps frames, so the cuts get snapped
+        let mut p = song();
+        let beats: Vec<u64> = (0..39).map(|i| 500 + i * 500).collect();
+        let b = crate::beats::Beats { bpm: 120.0, downbeats_ms: beats.iter().copied().step_by(4).collect(), beats_ms: beats, confidence: 0.9 };
+        assert!(p.bar_cut(crate::groups::Level::Song, &b, 1, &[]));
+        let cuts = p.cuts();
+        assert!(cuts.len() > 2);
+        p.set_transition(cuts[1], style(TransitionKind::Fade, 8));
+        p.set_default_transition(style(TransitionKind::Fadeblack, 4));
+        assert!(p.bar_cut(crate::groups::Level::Song, &b, 1, &[]));
+        assert_eq!(p.cuts(), cuts, "same cut again");
+        assert_eq!(p.transitions.iter().map(|x| x.at_ms).collect::<Vec<_>>(), vec![cuts[1]]);
+        assert!(p.default_transition.is_some(), "auto-cut keeps the project default");
+    }
+
+    #[test]
     fn suggestions_carry_transitions() {
         let old = r#"{"rev":3,"segs":[{"start_ms":0,"end_ms":1000,"angle":0}],"note":"x"}"#;
         let s: crate::store::Suggestion = serde_json::from_str(old).unwrap();

@@ -220,6 +220,7 @@ fn checked(p: &Project, beats: &Beats, list: &[Value], field: &str, choices: &[P
 pub fn apply(p: &mut Project, beats: &Beats, answer: &Value) -> Result<String, String> {
     let empty = Vec::new();
     let cuts = answer["cuts"].as_array().unwrap_or(&empty);
+    let kept = p.transitions.clone();
     let mut fixed = 0;
     if p.grouped() {
         // the groups' own cuts first, so the main cut flattens onto them
@@ -250,6 +251,8 @@ pub fn apply(p: &mut Project, beats: &Beats, answer: &Value) -> Result<String, S
         p.from_switches(&sw, &[]);
     }
     p.snap_to_frames(crate::timebase::project_fps(p));
+    // transitions on cuts that survive at the same (snapped) time are kept
+    p.keep_transitions_from(&kept);
     if p.segs.is_empty() {
         return Err("The AI cut left nothing on screen.".into());
     }
