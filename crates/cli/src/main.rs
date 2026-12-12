@@ -147,7 +147,12 @@ fn info(rest: &[String]) -> Result<String, String> {
     a.only(&["json"])?;
     let dir = project_dir(&a)?;
     let p = store::load_project(&dir)?;
-    Ok(render(&dir, &master_project::current_report(&dir, &p)?, a.has("json")))
+    let mut out = render(&dir, &master_project::current_report(&dir, &p)?, a.has("json"));
+    let tr = stagehand_core::transitions::summary(&p);
+    if !a.has("json") && !tr.is_empty() {
+        out.push_str(&format!("\nTransitions:\n  {}", tr.join("\n  ")));
+    }
+    Ok(out)
 }
 
 fn sections(rest: &[String]) -> Result<String, String> {

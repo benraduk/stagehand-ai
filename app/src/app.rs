@@ -749,27 +749,16 @@ impl App {
         let m = std::fs::metadata(ed.dir.join("suggestions.json")).and_then(|m| m.modified()).ok();
         if m != self.sug_mtime {
             self.sug_mtime = m;
-            let sug = store::load_suggestion(&ed.dir);
+            let mut sug = store::load_suggestion(&ed.dir);
             if sug.rev > ed.project.applied_rev && !sug.segs.is_empty() {
                 let n = sug.segs.len();
-                ed.commit(|p| {
-                    // camera groups come with the shots, so the main cut and each group's own cut match them
-                    if let Some(g) = sug.groups {
-                        p.groups = g;
-                        p.top = sug.top;
-                    }
-                    p.segs = sug.segs;
-                    // transitions travel with the shots; an older writer sends none, so the
-                    // project's own stay where their cut survives
-                    if let Some(t) = sug.transitions {
-                        p.transitions = t;
-                    }
-                    p.prune_transitions();
-                    p.applied_rev = sug.rev;
-                });
+                let note = std::mem::take(&mut sug.note);
+                // camera groups and transitions come with the shots (one undo step); an older
+                // writer sends no transitions, so the project's own stay where their cut survives
+                ed.commit(|p| store::apply_suggestion(p, sug));
                 ed.sel = Some(0);
                 ed.save();
-                let note = if sug.note.is_empty() { "Claude updated the edit".to_string() } else { sug.note };
+                let note = if note.is_empty() { "Claude updated the edit".to_string() } else { note };
                 toast = Some(format!("{note}: {n} shots (⌘Z to undo)"));
             }
         }

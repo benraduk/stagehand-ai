@@ -30,8 +30,7 @@ fn load(which: Option<&str>) -> Result<(std::path::PathBuf, stagehand_core::proj
     // an edit Claude saved that the app has not picked up yet
     let sug = store::load_suggestion(&dir);
     if sug.rev > p.applied_rev {
-        p.segs = sug.segs;
-        p.applied_rev = sug.rev;
+        store::apply_suggestion(&mut p, sug);
         p.normalize();
         store::save_project(&dir, &p)?;
     }
@@ -86,6 +85,13 @@ fn info(which: Option<&str>) -> i32 {
         p.segs.len(),
         p.transcribed
     );
+    let tr = stagehand_core::transitions::summary(&p);
+    if !tr.is_empty() {
+        println!("transitions:");
+        for l in &tr {
+            println!("  {l}");
+        }
+    }
     for (i, a) in p.angles.iter().enumerate() {
         println!(
             "  {} {:<14} {}x{} {:.1}fps  starts {:+.3}s  length {:.1}s  sync score {:.1}",

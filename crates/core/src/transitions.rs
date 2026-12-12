@@ -278,6 +278,31 @@ fn edge_after(fps: Fps, t: u64, k: u64, h: u64) -> u64 {
     (fps.frame_start_ms(k + h).floor() as u64).saturating_sub(t)
 }
 
+/// One line per cut that is not a hard cut, as it will be drawn: `0:10.0  fade  8 frames`, plus
+/// overrides that fall back to a hard cut and the project default. Empty when every cut is hard.
+pub fn summary(p: &Project) -> Vec<String> {
+    let fps = crate::timebase::project_fps(p);
+    let ts = |ms: u64| format!("{}:{:02}.{}", ms / 60_000, (ms / 1000) % 60, (ms % 1000) / 100);
+    let frames = |ms: u64| fps.nearest_frame(ms);
+    let mut out = Vec::new();
+    if let Some(d) = p.default_transition {
+        out.push(format!("default  {}  {} frames", d.kind.name(), frames(d.dur_ms)));
+    }
+    let plan = p.plan();
+    for t in p.cuts() {
+        let style = p.effective_transition(t);
+        match plan.transitions.iter().find(|x| x.t_ms == t) {
+            Some(x) => out.push(format!("{}  {}  {} frames", ts(t), x.kind.name(), x.frames)),
+            None if !style.is_cut() => out.push(format!("{}  cut (wanted {}: not enough footage either side)", ts(t), style.kind.name())),
+            None => {}
+        }
+    }
+    if !p.has_master() && !out.is_empty() {
+        out.push("(transitions are drawn in music projects only)".into());
+    }
+    out
+}
+
 /// Wanted length in ms for `frames` output frames.
 pub fn frames_to_ms(fps: Fps, frames: u64) -> u64 {
     fps.frame_start_ms(frames).round() as u64
