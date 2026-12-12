@@ -27,7 +27,7 @@ and every cut must land on a beat or a bar line. Today:
 | --- | --- | --- | --- |
 | Beat grid | `crates/core/src/beats.rs` | Home-grown tracker: spectral flux, one BPM, Ellis DP beats, downbeat = beat phase with most low end | Single tempo, no tempo map, 4/4 assumed, downbeat guessed. Live-played songs drift. |
 | Sections | `crates/core/src/sections.rs` + `llm.rs` (project Phase 4 sections pass, PR #19) | Gemini hears a 16 kHz mono WAV of the master with our bar list and returns sections on bar numbers | Sections only; no idea *what* happens inside them (solo, fill, drop, who sings). |
-| AI cut | `crates/core/src/aicut.rs` (project Phase 4 AI cut, PR #21) | Gemini plans switches on bar numbers from **text** (bars, sections, coverage, notes, groups, brief); validator repairs coverage | The model never hears the song, has no per-bar musical facts, and its rules are prose, not enforced. |
+| AI cut | `crates/core/src/aicut.rs` (project Phase 4 AI cut, PR #21) | Gemini plans switches on bar numbers from **text** (bars, sections, coverage, notes, groups, brief); validator repairs coverage | No per-bar musical facts (it only sees section labels), and its rules are prose, not enforced. |
 | Baseline cut | `beats::cut_on_bars` | Cut every N bars, paced by section energy | No musical awareness beyond section kind/energy. |
 | Speech | `app/src/whisper.rs` | whisper.cpp in process (`whisper-rs`, Metal), word timestamps | Lives in the **app** crate, so `stagehand-mcp`/CLI cannot use it. Tuned for speech, not singing. |
 
@@ -40,20 +40,26 @@ No Python sidecar exists today, although the plan assumed one.
                                      ▼
  master ──► local beat tracker ──► BEAT GRID (hard rail: beats.json, bars, bar 0 pickup)
    │                                 │ bar numbers + times
-   ├──► Gemini (one audio pass) ─────┼──► sections + elements per section, on bar numbers
+   ├──► Gemini (the ONE audio pass) ─┼──► sections + elements per section, on bar numbers
    ├──► ONNX MDX-Net stems ──────────┼──► per-bar stem energy (confirms / rejects elements)
    ├──► user lyrics + vocal stem ────┼──► words on the grid (whisper.cpp alignment)
    └──► (experiment) diarization ────┘──► who sings, per bar (pyannote, on device)
                                      ▼
                         PER-BAR TIMELINE (timeline.json)
                                      ▼
-          LLM director (hears the song + reads the timeline): intent per section
+          LLM director (text only: reads the timeline, no audio): intent per section
                                      ▼
           deterministic bar optimiser: rules, coverage, variety ──► EDL (switches)
 ```
 
 Rule kept from the plan: **signal processing decides time, AI decides taste.** No model ever
 produces a cut time; models produce bar numbers and labels, the grid turns them into times.
+
+**One audio pass, everything else text (decided, revised 12 Dec 2026).** The Gemini sections +
+elements pass is the **only** call that sends song audio. Its structured result (sections and
+elements on the bar grid) is the baseline for every later cut. The AI cut pass stays text-only:
+it works from the per-bar timeline built on that baseline plus local intelligence (user-provided
+lyrics aligned to the vocal stem, MDX-Net stem activity, and later local visual signals, §7.4).
 
 ## 3. Beat grid: the hard rail (decided)
 
@@ -104,7 +110,9 @@ on screen when the beat hits. This is applied once, in the validator, not by mod
 
 ## 4. One Gemini audio pass: sections and elements (decided)
 
-Extend the existing sections pass (`sections.rs`) rather than adding a second call. Gemini gets
+Extend the existing sections pass (`sections.rs`) rather than adding a second call. This is the
+only pass that sends audio; its result is cached and is the baseline every later cut (AI cut,
+optimiser, no-AI baseline) builds on, so re-cutting never re-sends the song. Gemini gets
 the audio plus the grid (BPM, time signature, numbered bars with times, from §3) and answers in
 **bar numbers**. Its timing is rough; bar numbers snap it onto our grid, exactly as
 `from_answer` does today.
@@ -239,9 +247,11 @@ Every value carries its source; confidence is reduced where Gemini and stems dis
 
 ### 7.2 LLM as director
 
-The AI cut pass (`aicut.rs`) changes from text-only to **audio + timeline**: it calls
-`llm::ask_about_audio` with the same compressed master, the compact timeline (one line per bar),
-takes/groups with coverage and notes, and the brief. It returns **intent per section**, not a
+The AI cut pass (`aicut.rs`) **stays text-only (decided)**: no audio is sent. Instead of today's
+bars and section labels it gets the compact timeline as text (one line per bar, §7.1), built on
+the sections + elements baseline from the single audio pass (§4) plus local intelligence: lyrics
+aligned to the vocal stem, MDX-Net stem activity, and later local visual signals (§7.4). It also
+gets takes/groups with coverage and notes, and the brief. It returns **intent per section**, not a
 finished cut:
 
 ```json
@@ -254,12 +264,9 @@ finished cut:
 The current `cuts` output stays supported (Claude over MCP and the existing behaviour). Explicit
 cuts are fixed points for the optimiser, which fills the rest (§7.3).
 
-**Privacy (decided):** the AI cut pass sends the song audio **by default**, as the sections pass
-does: song audio only, never footage, with the user's own Gemini key. This is **not shipped yet**:
-the AI cut from project Phase 4 (PR #21) still sends text only, and
-[`docs/agents.md`](../agents.md) describes that current behaviour. When audio on the AI cut pass
-ships in **ACI.4**, that change must update the AI cut row of the table in `docs/agents.md` and its
-Privacy list in the same PR.
+**Privacy (decided):** the AI cut pass sends **no audio**, as today (project Phase 4, PR #21);
+only the sections pass sends song audio, never footage, with the user's own Gemini key. The AI cut
+row and Privacy list in [`docs/agents.md`](../agents.md) therefore stay true and need no change.
 
 ### 7.3 Deterministic bar optimiser
 
@@ -299,7 +306,8 @@ notes, confirmed with one click. Stems and elements then map to groups by role.
 ### 7.4 Later: local visual signals
 
 On proxies, on device (Apple Vision): shot type (wide/medium/close), faces and mouth movement,
-focus/sharpness, motion. They feed the optimiser's costs (avoid soft-focus shots, prefer close-ups
+focus/sharpness, motion. They join the per-bar timeline the text-only AI cut reads (§7.2) and
+feed the optimiser's costs (avoid soft-focus shots, prefer close-ups
 on vocal lines). Out of scope for this sprint.
 
 ## 8. Python sidecar boundary (decided: likely needed for some pieces)
@@ -351,7 +359,7 @@ PR #21) and are separate from the project's Phase 1 to 7 in
 | ACI.1 | Beat grid | User BPM, time sig, first downbeat at setup; bar 0 pickup; tracker verification of the user BPM per 8 bars; flag and nudge; time signature passed to prompts instead of literal 4/4; 1-frame-early cut placement in the validator | On 3 of Ben's studio-master songs every bar line is within 20 ms of a hand-checked grid after at most one nudge; a song with a pickup gets a correct bar 0 and bar 1; a wrong user BPM is flagged, never silently overridden. |
 | ACI.2 | Gemini sections + elements | Extend the sections pass schema (§4), grid in the prompt, compressed audio, element lane on the ruler, MCP `get_song` shows elements | Sections start on the right bar for Ben's songs (as today's exit criterion); ≥ 80 % of hand-marked solos, fills, drops and harmony entries are found within ±1 bar; elements editable. |
 | ACI.3 | ONNX stems + activity map | `ort` + Core ML MDX-Net, weights downloaded on first use with a notice, Rust STFT, cached per-beat/per-bar stem energy, element confirm/reject | Each model's source and terms recorded in THIRD-PARTY-NOTICES and shown in the first-use notice; ≤ 60 s per stem for a 4-minute song on an M-series Mac; ≥ 1 seeded fake "solo" is rejected; activity map visible on the ruler. |
-| ACI.4 | Timeline + optimiser + AI cut with audio | `timeline.json`, group roles, Viterbi optimiser with the rules in §7.3 (explicit LLM cuts stand unless they break a hard rule; beat-level fill cuts only in high-energy sections), AI cut sends audio (on by default) + timeline and returns intents, optimiser as the new baseline; the same PR updates the AI cut row and the Privacy list in `docs/agents.md` (today they say text only) | Every cut is 1 frame before a bar/beat line; no shot under the minimum; no beat-level cut outside a high-energy section; legal explicit cuts kept unchanged; soloist on screen in ≥ 90 % of solo bars where covered; Ben rates the cut better than today's AI cut on 2 songs. |
+| ACI.4 | Timeline + optimiser + AI cut on the timeline | `timeline.json`, group roles, Viterbi optimiser with the rules in §7.3 (explicit LLM cuts stand unless they break a hard rule; beat-level fill cuts only in high-energy sections), AI cut stays text-only and reads the per-bar timeline (no audio sent) and returns intents, optimiser as the new baseline | Every cut is 1 frame before a bar/beat line; no shot under the minimum; no beat-level cut outside a high-energy section; legal explicit cuts kept unchanged; soloist on screen in ≥ 90 % of solo bars where covered; Ben rates the cut better than today's AI cut on 2 songs. |
 | ACI.5 | Lyrics | Move whisper into a shared crate; user lyrics entered at setup; whisper.cpp alignment spike vs stable-ts; low-confidence bar fallback; words in the timeline; sidecar only if the spike fails; no cloud transcription | ≥ 85 % of the user's lyric words within one beat of a hand-checked reference; no lyrics means no word timing, nothing breaks; vocal lines drive the singer's group in the cut. |
 | ACI.6 | Diarization experiment (lower priority) | On-device pyannote only, see §11 | Report with a go / no-go against §11's criteria. |
 
@@ -389,10 +397,11 @@ Ben's answers, folded into the sections named.
 
 1. **MDX weight licences:** download on first use with a clear notice is acceptable; weights are
    not bundled (§5).
-2. **Audio on the AI cut pass:** yes, by default. Song audio (never footage) goes to Gemini on both
-   the sections and AI cut passes, with the user's own key (§7.2). Ships in ACI.4, which also
-   updates the AI cut row and Privacy list in `docs/agents.md`; until then `docs/agents.md`
-   describes the shipped text-only AI cut.
+2. **Audio on the AI cut pass:** no (revised 12 Dec 2026). The AI cut is text-only. Only the
+   sections + elements pass sends song audio (never footage) to Gemini, with the user's own key;
+   its structured result is the baseline for all later cuts. The AI cut works from the per-bar
+   timeline built on that baseline plus local intelligence (aligned lyrics, stem activity, later
+   local visual signals) (§2, §4, §7.2). `docs/agents.md` stays as it is.
 3. **ElevenLabs:** not used at all. Lyrics are provided by the user up front; no cloud
    transcription (§6). The diarization experiment stays on device only (pyannote) and is lower
    priority (§11).
