@@ -213,6 +213,9 @@ pub struct Project {
     /// What every cut without an override does (None: a hard cut).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_transition: Option<TransitionStyle>,
+    /// The song's tempo grid as the user set it (music projects). None: the detected bar lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<crate::beats::Tempo>,
 }
 
 /// `PlanSeg::angle` of an audio piece that comes from the master track rather than a camera.

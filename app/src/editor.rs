@@ -143,6 +143,10 @@ impl App {
             border(ui, cr, 11, alpha(ACCENT2, 0.45));
             label(ui, cr.center(), Align2::CENTER_CENTER, &t, font(11.5), ACCENT2);
         }
+        if self.ed.as_ref().unwrap().project.has_master() {
+            row.x += 6.0;
+            self.tempo_ui(ui, &mut row);
+        }
 
         // right side, from the edge inwards: Export, redo, undo, Claude
         let running = self.ed.as_ref().unwrap().export.running;
@@ -176,8 +180,82 @@ impl App {
             ui.painter().circle_filled(dot, 4.0, DOT);
         }
         label(ui, pos2(cr.left() + 11.0 + 8.0 + 7.0, cr.center().y), Align2::LEFT_CENTER, lab, font(13.0), SOFT);
-        if resp.on_hover_text("Let Claude edit with you (MCP)").clicked() {
+        let tip = match (live, self.claude_seen) {
+            (true, Some(t)) => format!("Claude (stagehand-mcp) last called the app {} ago", ago(now_ms().saturating_sub(t))),
+            (false, Some(t)) => format!("Claude has not called the app for {}. Let Claude edit with you (MCP)", ago(now_ms().saturating_sub(t))),
+            _ => "Claude has not connected yet. Let Claude edit with you (MCP)".to_string(),
+        };
+        if resp.on_hover_text(tip).clicked() {
             self.modal = Modal::Connect { result: None, mcp_path: App::mcp_path(), mcp_exists: std::path::Path::new(&App::mcp_path()).exists() };
+        }
+    }
+
+    /// Music projects: the song's tempo and time signature, editable in place. A change is one undo
+    /// step on the project, so the ruler, snapping, auto-cut, the AI cut and MCP all follow it.
+    fn tempo_ui(&mut self, ui: &mut Ui, row: &mut Row) {
+        use stagehand_core::beats::Tempo;
+        let (bpm, bpb, user_set, editing, detected) = {
+            let ed = self.ed.as_ref().unwrap();
+            (ed.beats.as_ref().map(|b| b.bpm), ed.project.beats_per_bar(), ed.project.tempo.is_some(), ed.editing_bpm.clone(), ed.detected_beats.clone())
+        };
+        let base = {
+            let ed = self.ed.as_ref().unwrap();
+            ed.project.tempo.unwrap_or_else(|| Tempo::from_detected(ed.detected_beats.as_ref()))
+        };
+        // BPM
+        if let Some(mut buf) = editing {
+            let tr = row.left(92.0, 26.0);
+            fill(ui, tr, 6, BG);
+            border(ui, tr, 6, ACCENT2);
+            let out = field(ui, tr, egui::TextEdit::singleline(&mut buf), font(12.5), 8.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.ed.as_mut().unwrap().editing_bpm = None;
+            } else if enter || (out.lost_focus() && !out.gained_focus()) {
+                let mut t = base;
+                let ed = self.ed.as_mut().unwrap();
+                ed.editing_bpm = None;
+                match buf.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace()).parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 => {
+                        t.bpm = v;
+                        ed.set_tempo(Some(t));
+                    }
+                    _ => {}
+                }
+            } else {
+                self.ed.as_mut().unwrap().editing_bpm = Some(buf);
+                out.request_focus();
+            }
+        } else {
+            let txt = match bpm {
+                Some(b) => format!("{b:.1} BPM"),
+                None => "— BPM".to_string(),
+            };
+            let w = text_w(ui, &txt, font(12.5)) + 22.0;
+            let r = row.left(w, 26.0);
+            let resp = pill(ui, Id::new("tb_bpm"), r, &txt, user_set, true, true);
+            let tip = if user_set { "Tempo you set. Click to change it; ⌘Z undoes." } else { "Tempo found in the song. Click to correct it." };
+            if resp.on_hover_text(tip).clicked() {
+                self.ed.as_mut().unwrap().editing_bpm = Some(bpm.map(|b| format!("{b:.1}")).unwrap_or_else(|| "120".into()));
+            }
+        }
+        // time signature: click to step through 2/4 .. 7/4
+        row.x += 2.0;
+        let ts = format!("{bpb}/4");
+        let w = text_w(ui, &ts, font(12.5)) + 22.0;
+        let r = row.left(w, 26.0);
+        if pill(ui, Id::new("tb_meter"), r, &ts, user_set, true, true).on_hover_text("Beats in a bar. Click to change it.").clicked() {
+            let mut t = base;
+            t.beats_per_bar = if t.beats_per_bar >= 7 { 2 } else { t.beats_per_bar + 1 };
+            self.ed.as_mut().unwrap().set_tempo(Some(t));
+        }
+        // back to what was found in the song
+        if user_set && detected.is_some() {
+            row.x += 2.0;
+            let r = row.left(26.0, 26.0);
+            if pill(ui, Id::new("tb_tempo_reset"), r, "↺", false, true, true).on_hover_text("Use the tempo found in the song").clicked() {
+                self.ed.as_mut().unwrap().set_tempo(None);
+            }
         }
     }
 
@@ -743,6 +821,17 @@ impl App {
         ed.sel = Some(next as usize);
         let t = shots[next as usize].start_ms as f64;
         self.player.seek(ed, t);
+    }
+}
+
+/// "12s", "4 min", "3 h", "2 days".
+fn ago(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{} min", s / 60),
+        3600..=172_799 => format!("{} h", s / 3600),
+        _ => format!("{} days", s / 86_400),
     }
 }
 

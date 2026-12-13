@@ -480,7 +480,11 @@ fn tool_song(args: &Value) -> Result<Value, String> {
     let p = &l.p;
     let len = p.timeline_len();
     let n = b.downbeats_ms.len();
-    let mut s = format!("{:.1} BPM, {} bars (4/4 assumed), song {}", b.bpm, n, ts(len));
+    let meter = match p.tempo {
+        Some(t) => format!("{}/4, set by the user", t.clamped().beats_per_bar),
+        None => "4/4 assumed".to_string(),
+    };
+    let mut s = format!("{:.1} BPM, {} bars ({meter}), song {}", b.bpm, n, ts(len));
     if b.confidence < 0.3 {
         s.push_str(" · the pulse is weak, so bar lines may be off: check with the user before cutting tightly on them");
     }

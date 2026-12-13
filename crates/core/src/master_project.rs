@@ -50,7 +50,18 @@ pub fn beats_file(dir: &Path) -> PathBuf {
     dir.join("beats.json")
 }
 
+/// The song's beats: the user's tempo grid from the saved project when set, else the detected
+/// bar lines in `beats.json`. The one source the AI cut, sections and MCP read.
 pub fn load_beats(dir: &Path) -> Option<beats::Beats> {
+    let detected = load_detected_beats(dir);
+    match crate::store::load_project(dir) {
+        Ok(p) => p.song_beats(detected),
+        Err(_) => detected,
+    }
+}
+
+/// What the beat tracker found on the last sync, ignoring any tempo the user set.
+pub fn load_detected_beats(dir: &Path) -> Option<beats::Beats> {
     std::fs::read(beats_file(dir)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 

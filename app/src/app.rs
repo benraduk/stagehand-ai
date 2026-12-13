@@ -209,7 +209,8 @@ impl App {
         store::mark_current(&dir);
         let mut ed = Editor::new(dir.clone(), project, words, waves);
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
-        ed.beats = stagehand_core::master_project::load_beats(&dir);
+        ed.detected_beats = stagehand_core::master_project::load_detected_beats(&dir);
+        ed.refresh_beats();
         ed.sections = stagehand_core::sections::load(&dir);
         ed.proxy_files = engine::ready_proxies(&dir, &ed.project);
         self.player.close();
@@ -279,7 +280,8 @@ impl App {
         ed.commit(|cur| *cur = p);
         ed.waves = waves;
         ed.master_wave = store::load_wave(&dir, engine::MASTER_WAVE);
-        ed.beats = stagehand_core::master_project::load_beats(&dir);
+        ed.detected_beats = stagehand_core::master_project::load_detected_beats(&dir);
+        ed.refresh_beats();
         ed.sections = stagehand_core::sections::load(&dir);
         ed.proxy_files = engine::ready_proxies(&dir, &ed.project);
         ed.thumb_miss.clear();

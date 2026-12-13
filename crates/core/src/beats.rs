@@ -38,6 +38,87 @@ impl Beats {
     }
 }
 
+/// The tempo grid the user set: beats per minute, beats per bar and where bar 1 starts. When a
+/// project has one ([`Project::tempo`]) it replaces the detected bar lines everywhere: the ruler,
+/// snapping, auto-cut, the AI cut, song sections and MCP all read [`crate::master_project::load_beats`]
+/// or [`Project::song_beats`], which apply it. Beats before the first downbeat are a pickup (bar 0).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Tempo {
+    pub bpm: f64,
+    /// Beats in a bar (the time signature's top number; the beat is a quarter note).
+    #[serde(default = "four")]
+    pub beats_per_bar: u32,
+    /// The first downbeat (start of bar 1), ms into the song.
+    #[serde(default)]
+    pub downbeat_ms: u64,
+}
+
+fn four() -> u32 {
+    4
+}
+
+/// Tempo the app accepts from a person.
+pub const MIN_BPM: f64 = 30.0;
+pub const MAX_BPM: f64 = 300.0;
+
+impl Tempo {
+    /// A tempo with its fields clamped to what the grid supports.
+    pub fn clamped(self) -> Tempo {
+        Tempo { bpm: if self.bpm.is_finite() { self.bpm.clamp(MIN_BPM, MAX_BPM) } else { 120.0 }, beats_per_bar: self.beats_per_bar.clamp(1, 16), downbeat_ms: self.downbeat_ms }
+    }
+
+    /// Start from what was detected (4/4, its first bar line), or 120 BPM at 0 without analysis.
+    pub fn from_detected(b: Option<&Beats>) -> Tempo {
+        match b {
+            Some(b) if b.bpm > 0.0 => Tempo { bpm: b.bpm, beats_per_bar: 4, downbeat_ms: b.downbeats_ms.first().copied().unwrap_or(0) },
+            _ => Tempo { bpm: 120.0, beats_per_bar: 4, downbeat_ms: 0 },
+        }
+    }
+
+    /// Every beat and bar line of a song `len_ms` long on this grid. `confidence` is 1: the person
+    /// said so.
+    pub fn grid(&self, len_ms: u64) -> Beats {
+        let t = self.clamped();
+        let beat = 60_000.0 / t.bpm;
+        let first = t.downbeat_ms as f64;
+        // the earliest beat at or after 0 on this grid, counted from bar 1's downbeat
+        let k0 = -(first / beat).floor() as i64;
+        let (mut beats_ms, mut downbeats_ms) = (Vec::new(), Vec::new());
+        let mut k = k0;
+        loop {
+            let ms = first + k as f64 * beat;
+            if ms >= len_ms as f64 {
+                break;
+            }
+            if ms >= 0.0 {
+                let ms = ms.round() as u64;
+                beats_ms.push(ms);
+                if k >= 0 && k % t.beats_per_bar as i64 == 0 {
+                    downbeats_ms.push(ms);
+                }
+            }
+            k += 1;
+        }
+        Beats { bpm: t.bpm, beats_ms, downbeats_ms, confidence: 1.0 }
+    }
+}
+
+impl Project {
+    /// The song's beats as everything should use them: the user's tempo grid when set, else
+    /// `detected` (from `beats.json`).
+    pub fn song_beats(&self, detected: Option<Beats>) -> Option<Beats> {
+        match (self.tempo, self.master.as_ref()) {
+            (Some(t), Some(m)) => Some(t.grid(m.duration_ms)),
+            _ => detected,
+        }
+    }
+
+    /// Beats in a bar (4 unless the user set another time signature).
+    pub fn beats_per_bar(&self) -> u32 {
+        self.tempo.map_or(4, |t| t.clamped().beats_per_bar)
+    }
+}
+
 /// Onset strength envelopes: (full band, low band under ~200 Hz), one value per 10 ms.
 fn onset_envelopes(pcm: &[f32]) -> (Vec<f32>, Vec<f32>) {
     if pcm.len() < WIN {
@@ -260,6 +341,41 @@ pub fn cut_on_bars(len: u64, beats: &Beats, bars: usize, sections: &[Section], s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tempo_grid_from_bpm_meter_and_downbeat() {
+        // 120 BPM in 3/4, bar 1 at 1.25 s: a pickup beat at 0.25 s, bars every 1.5 s
+        let g = Tempo { bpm: 120.0, beats_per_bar: 3, downbeat_ms: 1250 }.grid(6_000);
+        assert_eq!(g.beats_ms, vec![250, 750, 1250, 1750, 2250, 2750, 3250, 3750, 4250, 4750, 5250, 5750]);
+        assert_eq!(g.downbeats_ms, vec![1250, 2750, 4250, 5750], "bar 1 is the user's downbeat; the pickup is bar 0");
+        assert_eq!(g.bpm, 120.0);
+        // nonsense is clamped, never a panic or an endless grid
+        let g = Tempo { bpm: 0.0, beats_per_bar: 0, downbeat_ms: 0 }.grid(10_000);
+        assert_eq!(g.bpm, MIN_BPM);
+        assert_eq!(g.downbeats_ms.len(), g.beats_ms.len(), "one beat per bar at the floor");
+    }
+
+    #[test]
+    fn project_tempo_replaces_the_detected_grid_and_round_trips() {
+        use crate::project::Master;
+        let detected = Beats { bpm: 87.0, beats_ms: vec![0, 690], downbeats_ms: vec![0], confidence: 0.4 };
+        let mut p = Project { master: Some(Master { path: "s.wav".into(), duration_ms: 8_000, ..Default::default() }), ..Default::default() };
+        assert_eq!(p.song_beats(Some(detected.clone())), Some(detected.clone()), "no tempo set: what was detected");
+        assert_eq!(p.beats_per_bar(), 4);
+        let t = Tempo::from_detected(Some(&detected));
+        assert_eq!((t.bpm, t.beats_per_bar, t.downbeat_ms), (87.0, 4, 0));
+        p.tempo = Some(Tempo { bpm: 90.0, beats_per_bar: 4, downbeat_ms: 0 });
+        let b = p.song_beats(Some(detected)).unwrap();
+        assert_eq!(b.bpm, 90.0);
+        assert_eq!(&b.downbeats_ms[..3], &[0, 2667, 5333]);
+        // persisted with the project; an old project without it loads unchanged
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.tempo, p.tempo);
+        let old: Project = serde_json::from_str(&json.replace(r#","tempo":{"bpm":90.0,"beats_per_bar":4,"downbeat_ms":0}"#, "")).unwrap();
+        assert_eq!(old.tempo, None);
+        assert!(!json.is_empty() && !serde_json::to_string(&old).unwrap().contains("tempo"), "nothing new written for old projects");
+    }
 
     /// A drum pattern at `bpm`: a kick on every bar start, a snare-like hit on other beats, noise.
     fn song(bpm: f64, secs: f64, start_ms: f64) -> (Vec<f32>, Vec<f64>) {
