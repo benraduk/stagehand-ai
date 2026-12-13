@@ -11,9 +11,10 @@ use crate::editor::wrap_lines;
 use crate::theme::*;
 use stagehand_core::llm;
 use stagehand_core::sections::{self, Sections};
+use stagehand_core::store::WAVE_STEP_MS;
 
 /// Height of the sections band under the ruler.
-pub const BAND_H: f32 = 20.0;
+pub const BAND_H: f32 = 30.0;
 
 pub struct AiSettings {
     pub key: String,
@@ -225,11 +226,109 @@ impl App {
         y + 34.0
     }
 
+    /// Start and end trim (music projects): two handles on the band, the stretch outside shaded.
+    /// Dragging snaps to bar lines (and beats in the bars & beats view); one undo step per drag.
+    /// Only the export range changes: the edit, the timeline and the song stay where they are.
+    fn trim_handles(&mut self, ui: &mut Ui, clip: &egui::Painter, band: Rect, lane_left: f32, lane_right: f32, x_of: &dyn Fn(f64) -> f32) {
+        use stagehand_core::project::Trim;
+        let (len, trim, pps) = {
+            let ed = self.ed.as_ref().unwrap();
+            if !ed.project.has_master() {
+                return;
+            }
+            (ed.project.timeline_len(), ed.project.export_trim(), ed.pps)
+        };
+        let t = trim.unwrap_or(Trim { in_ms: 0, out_ms: len });
+        let (xi, xo) = (x_of(t.in_ms as f64), x_of(t.out_ms as f64));
+        let shade = alpha(SHADE, 0.7);
+        if xi > lane_left {
+            clip.rect_filled(Rect::from_min_max(pos2(lane_left, band.top()), pos2(xi.min(lane_right), band.bottom())), 4.0, shade);
+        }
+        if xo < lane_right {
+            clip.rect_filled(Rect::from_min_max(pos2(xo.max(lane_left), band.top()), pos2(lane_right, band.bottom())), 4.0, shade);
+        }
+        for (which, x) in [(0, xi), (1, xo)] {
+            if x < lane_left - 8.0 || x > lane_right + 8.0 {
+                continue;
+            }
+            let inner = if which == 0 { x + 4.0 } else { x - 4.0 };
+            let h = Rect::from_center_size(pos2(inner, band.center().y), vec2(10.0, band.height()));
+            let resp = ui.interact(h, Id::new(("trim", which)), Sense::click_and_drag());
+            let hot = resp.hovered() || resp.dragged();
+            if hot {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let col = if trim.is_some() || hot { ACCENT } else { alpha(TEXT, 0.55) };
+            let bar = Rect::from_min_max(pos2(if which == 0 { x } else { x - 4.0 }, band.top()), pos2(if which == 0 { x + 4.0 } else { x }, band.bottom()));
+            clip.rect_filled(bar, 2.0, col);
+            let tip = if which == 0 { "Start trim: export begins here. Drag; snaps to bar lines. Double-click to reset." } else { "End trim: export stops here. Drag; snaps to bar lines. Double-click to reset." };
+            let resp = resp.on_hover_text(tip);
+            if resp.double_clicked() {
+                let ed = self.ed.as_mut().unwrap();
+                let nt = if which == 0 { Trim { in_ms: 0, ..t } } else { Trim { out_ms: len, ..t } };
+                ed.commit(|p| p.set_trim(Some(nt)));
+                continue;
+            }
+            if resp.drag_started() {
+                self.ed.as_mut().unwrap().begin_gesture();
+            }
+            if resp.dragged() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let ed = self.ed.as_mut().unwrap();
+                    let raw = ed.t_of(p.x, lane_left).clamp(0.0, len as f64);
+                    // snap to the song's grid within 8 px, and to its very start and end
+                    let tol = 8.0 / pps as f64 * 1000.0;
+                    let mut best = (tol, raw);
+                    let mut consider = |c: f64| {
+                        if (c - raw).abs() < best.0 {
+                            best = ((c - raw).abs(), c);
+                        }
+                    };
+                    consider(0.0);
+                    consider(len as f64);
+                    if let Some(b) = &ed.beats {
+                        b.downbeats_ms.iter().for_each(|&d| consider(d as f64));
+                        if ed.show_beats {
+                            b.beats_ms.iter().for_each(|&d| consider(d as f64));
+                        }
+                    }
+                    let ms = best.1.round() as u64;
+                    let cur = ed.project.export_trim().unwrap_or(Trim { in_ms: 0, out_ms: len });
+                    let nt = if which == 0 { Trim { in_ms: ms.min(cur.out_ms.saturating_sub(1000)), ..cur } } else { Trim { out_ms: ms.max(cur.in_ms + 1000), ..cur } };
+                    ed.live(|p| p.set_trim(Some(nt)));
+                }
+            }
+            if resp.drag_stopped() {
+                self.ed.as_mut().unwrap().end_gesture();
+            }
+        }
+    }
+
     /// The band of sections under the ruler. `x_of` maps song time (ms) to x.
     pub fn sections_band(&mut self, ui: &mut Ui, band: Rect, gutter_x: f32, lane_left: f32, lane_right: f32, x_of: &dyn Fn(f64) -> f32) {
-        let Some(secs) = self.ed.as_ref().unwrap().sections.clone() else { return };
         let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(lane_left - 1.0, band.top()), pos2(lane_right + 1.0, band.bottom())));
-        label(ui, pos2(gutter_x, band.center().y), Align2::LEFT_CENTER, "Sections", font(11.0), MUTED);
+        let secs = self.ed.as_ref().unwrap().sections.clone().unwrap_or_default();
+        label(ui, pos2(gutter_x, band.center().y), Align2::LEFT_CENTER, if secs.sections.is_empty() { "Song" } else { "Sections" }, font(11.0), MUTED);
+        // the song's waveform under the sections, so hits and beats can be seen against the cuts
+        if let Some(wave) = &self.ed.as_ref().unwrap().master_wave {
+            clip.rect_filled(band, 4.0, alpha(BG, 0.55));
+            let (view_t0, pps) = (self.ed.as_ref().unwrap().view_t0, self.ed.as_ref().unwrap().pps);
+            let px_ms = 1000.0 / pps as f64;
+            let (cy, maxh) = (band.center().y, band.height() * 0.46);
+            let mut x = lane_left;
+            while x < lane_right {
+                let t0 = view_t0 + ((x - lane_left) as f64) * px_ms;
+                let s0 = (t0 / WAVE_STEP_MS as f64).floor().max(0.0) as usize;
+                let s1 = ((t0 + px_ms * 1.5) / WAVE_STEP_MS as f64).ceil().max(0.0) as usize;
+                if s0 >= wave.len() {
+                    break;
+                }
+                let m = wave[s0..s1.clamp(s0 + 1, wave.len())].iter().copied().max().unwrap_or(0) as f32 / 255.0;
+                let h = (m * m * maxh).max(0.5);
+                clip.vline(x, cy - h..=cy + h, Stroke::new(1.5, alpha(Color32::WHITE, 0.30)));
+                x += 1.5;
+            }
+        }
         let mut action: Option<BandAction> = None;
         let dragging = self.ed.as_ref().unwrap().sec_drag;
         for (i, s) in secs.sections.iter().enumerate() {
@@ -243,11 +342,14 @@ impl App {
             }
             let col = section_color(&s.kind);
             let resp = ui.interact(r, Id::new(("sec_body", i)), Sense::click());
-            clip.rect_filled(r, 4.0, alpha(col, if resp.hovered() { 0.42 } else { 0.28 }));
+            clip.rect_filled(r, 4.0, alpha(col, if resp.hovered() { 0.34 } else { 0.2 }));
             clip.vline(r.left() + 1.0, r.top() + 2.0..=r.bottom() - 2.0, Stroke::new(2.0, col));
             if r.width() > 26.0 {
+                // the label sits on a small backing at the top so the waveform never hides it
                 let p = clip.with_clip_rect(r.shrink2(vec2(4.0, 0.0)).intersect(clip.clip_rect()));
-                p.text(pos2(r.left() + 7.0, r.center().y), Align2::LEFT_CENTER, &s.label, bold(11.0), TEXT);
+                let tw = (text_w(ui, &s.label, bold(11.0)) + 8.0).min(r.width() - 8.0);
+                p.rect_filled(Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 2.0), vec2(tw, 14.0)), 3.0, alpha(PANEL, 0.82));
+                p.text(pos2(r.left() + 8.0, r.top() + 9.0), Align2::LEFT_CENTER, &s.label, bold(11.0), TEXT);
             }
             let mut tip = format!("{} · {}", s.label, s.kind);
             if s.start_bar > 0 {
@@ -325,6 +427,7 @@ impl App {
                 action = Some(BandAction::Moved);
             }
         }
+        self.trim_handles(ui, &clip, band, lane_left, lane_right, x_of);
         let Some(a) = action else { return };
         match a {
             BandAction::Seek(t) => {

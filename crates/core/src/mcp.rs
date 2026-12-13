@@ -654,6 +654,9 @@ fn tool_get_edit(args: &Value) -> Result<Value, String> {
             }
         }
     }
+    if let Some(t) = p.export_trim() {
+        s.push_str(&format!("\nExport trim: {}–{} (the user's start and end; the edit and the song do not move)\n", ts(t.in_ms), ts(t.out_ms)));
+    }
     let tr = crate::transitions::summary(p);
     if !tr.is_empty() {
         s.push_str("\nTransitions (into the shot starting then; other cuts are hard cuts):\n");

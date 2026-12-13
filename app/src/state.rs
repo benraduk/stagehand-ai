@@ -286,7 +286,7 @@ impl Editor {
         if self.gesture {
             self.gesture = false;
             // a drag that changed nothing should not leave an undo step
-            if self.undo.last().map_or(false, |p| p.segs == self.project.segs && p.angles == self.project.angles && p.audio == self.project.audio) {
+            if self.undo.last().map_or(false, |p| p.segs == self.project.segs && p.angles == self.project.angles && p.audio == self.project.audio && p.trim == self.project.trim) {
                 self.undo.pop();
             }
             self.project.merge_adjacent();

@@ -86,9 +86,10 @@ impl App {
 
         let top = rect.top() + TOOLBAR + 1.0;
         let ruler = Rect::from_min_size(pos2(lane_left, top), vec2(lane_w, RULER));
-        // music projects with song sections: a band of them under the ruler
+        // music projects: the song's waveform under the ruler, with its sections on top when found
         let has_secs = self.ed.as_ref().unwrap().sections.as_ref().is_some_and(|s| !s.sections.is_empty());
-        let band = has_secs.then(|| Rect::from_min_size(pos2(lane_left, ruler.bottom() + 3.0), vec2(lane_w, crate::sections_ui::BAND_H)));
+        let has_song_wave = self.ed.as_ref().unwrap().project.has_master() && self.ed.as_ref().unwrap().master_wave.is_some();
+        let band = (has_secs || has_song_wave).then(|| Rect::from_min_size(pos2(lane_left, ruler.bottom() + 3.0), vec2(lane_w, crate::sections_ui::BAND_H)));
         let above = band.map_or(ruler.bottom(), |b| b.bottom());
         // inside a group, a thin strip of the whole song's cut sits above the group's own cut
         let ctx_lane = matches!(level, Level::Group(_)).then(|| Rect::from_min_size(pos2(lane_left, above + 4.0), vec2(lane_w, CTX_H)));

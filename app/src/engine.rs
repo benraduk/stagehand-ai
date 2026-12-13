@@ -528,7 +528,15 @@ fn files_json(proj: &Project, videos: &[Option<String>]) -> Vec<Value> {
 /// The composition the player or exporter builds. `videos` are proxies to show the picture from
 /// (see [`ready_proxies`]); pass `&[]` to use the original files, as export always does.
 pub fn plan_json(proj: &Project, width: u32, height: u32, fps: Fps, videos: &[Option<String>]) -> String {
-    let plan = proj.plan();
+    build_plan_json(proj, &proj.plan(), width, height, fps, videos)
+}
+
+/// What export renders: the plan cut to the project's trim (music projects), from the originals.
+pub fn export_plan_json(proj: &Project, width: u32, height: u32, fps: Fps) -> String {
+    build_plan_json(proj, &proj.export_plan(), width, height, fps, &[])
+}
+
+fn build_plan_json(proj: &Project, plan: &stagehand_core::project::Plan, width: u32, height: u32, fps: Fps, videos: &[Option<String>]) -> String {
     // the native layer only knows a list of files: the master track goes after the cameras
     let master_index = proj.angles.len();
     let seg = |s: &stagehand_core::project::PlanSeg| {
@@ -695,6 +703,6 @@ pub fn export_edit(proj: &Project, progress: &(dyn Fn(f64) -> bool + Sync)) -> R
     let (w, h) = frame_size(proj, h);
     let file = unique_file(Path::new(&out_dir), &slug(&proj.title));
     // always the original files, never the proxies
-    native::export(&plan_json(proj, w, h, out_fps(proj), &[]), &file.to_string_lossy(), &proj.export.codec, progress)?;
+    native::export(&export_plan_json(proj, w, h, out_fps(proj)), &file.to_string_lossy(), &proj.export.codec, progress)?;
     Ok(file.to_string_lossy().into_owned())
 }
