@@ -216,6 +216,34 @@ pub struct Project {
     /// The song's tempo grid as the user set it (music projects). None: the detected bar lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo: Option<crate::beats::Tempo>,
+    /// Music projects: the stretch of the song that is exported (start and end trim). The edit, the
+    /// timeline and the master audio never move; export just starts and stops here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<Trim>,
+}
+
+/// An export in/out range on the timeline (= song time in a music project), ms.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trim {
+    pub in_ms: u64,
+    pub out_ms: u64,
+}
+
+/// The shortest export a trim may leave.
+pub const MIN_TRIM_MS: u64 = 1000;
+
+impl Trim {
+    /// The range inside `[0, len)`, at least [`MIN_TRIM_MS`] long (or all of a shorter song).
+    pub fn clamped(self, len: u64) -> Trim {
+        let out_ms = self.out_ms.min(len);
+        let in_ms = self.in_ms.min(out_ms.saturating_sub(MIN_TRIM_MS.min(len)));
+        Trim { in_ms, out_ms: out_ms.max(in_ms + MIN_TRIM_MS.min(len)).min(len) }
+    }
+
+    /// True when it covers the whole of a timeline `len` long (no trim at all).
+    pub fn is_whole(&self, len: u64) -> bool {
+        self.in_ms == 0 && self.out_ms >= len
+    }
 }
 
 /// `PlanSeg::angle` of an audio piece that comes from the master track rather than a camera.
@@ -704,6 +732,60 @@ impl Project {
         plan.transitions = self.plan_transitions(&plan.video, crate::timebase::project_fps(self));
         plan
     }
+
+    /// The trim in force (music projects), clamped to the song; None when it covers everything.
+    pub fn export_trim(&self) -> Option<Trim> {
+        if !self.has_master() {
+            return None;
+        }
+        let len = self.timeline_len();
+        self.trim.map(|t| t.clamped(len)).filter(|t| !t.is_whole(len))
+    }
+
+    /// Set the trim; one covering the whole song is stored as none.
+    pub fn set_trim(&mut self, trim: Option<Trim>) {
+        let len = self.timeline_len();
+        self.trim = trim.map(|t| t.clamped(len)).filter(|t| !t.is_whole(len));
+    }
+
+    /// What export renders: [`Project::plan`] cut to the trim. Picture and song are cut at the
+    /// same output ms, so sync is exactly the untrimmed plan's, shifted to start at 0.
+    pub fn export_plan(&self) -> Plan {
+        let plan = self.plan();
+        match self.export_trim() {
+            Some(t) => plan.trimmed(t.in_ms, t.out_ms),
+            None => plan,
+        }
+    }
+}
+
+impl Plan {
+    /// The part of the output in `[a, b)` (output ms), moved to start at 0. A transition that
+    /// would cross either edge is dropped (that cut plays hard).
+    pub fn trimmed(&self, a: u64, b: u64) -> Plan {
+        let b = b.min(self.out_len);
+        if b <= a {
+            return Plan::default();
+        }
+        let cut = |v: &[PlanSeg]| -> Vec<PlanSeg> {
+            v.iter()
+                .filter_map(|s| {
+                    let (s0, s1) = (s.out_ms.max(a), (s.out_ms + s.len_ms).min(b));
+                    (s1 > s0).then(|| {
+                        let skip = s0 - s.out_ms;
+                        PlanSeg { out_ms: s0 - a, t_ms: s.t_ms + skip, src_ms: s.src_ms + skip, len_ms: s1 - s0, angle: s.angle }
+                    })
+                })
+                .collect()
+        };
+        let transitions = self
+            .transitions
+            .iter()
+            .filter(|x| x.out_ms >= a + x.before_ms && x.out_ms + x.after_ms <= b)
+            .map(|x| PlanTransition { out_ms: x.out_ms - a, ..*x })
+            .collect();
+        Plan { video: cut(&self.video), audio: cut(&self.audio), out_len: b - a, transitions }
+    }
 }
 
 #[cfg(test)]
@@ -959,5 +1041,58 @@ mod tests {
         assert!(p.master.is_none());
         assert_eq!(p.angles[0].sync_status, SyncStatus::Unsynced);
         assert!(p.usable(0));
+    }
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::*;
+
+    fn song() -> Project {
+        let a = Angle { duration_ms: 20_000, offset_ms: 0, fps: 25.0, sync_status: SyncStatus::Confident, has_audio: true, ..Default::default() };
+        let mut p = Project { master: Some(Master { path: "song.wav".into(), duration_ms: 20_000, ..Default::default() }), angles: vec![a.clone(), a], ..Default::default() };
+        p.reset_edit(0);
+        p.assign(10_000, 20_000, 1);
+        p.set_default_transition(Some(TransitionStyle { kind: TransitionKind::Fade, dur_ms: 320 }));
+        p
+    }
+
+    #[test]
+    fn trim_cuts_export_and_keeps_sync() {
+        let mut p = song();
+        let whole = p.plan();
+        assert_eq!(p.export_plan().out_len, 20_000, "no trim: everything");
+        p.set_trim(Some(Trim { in_ms: 2_000, out_ms: 18_000 }));
+        let e = p.export_plan();
+        assert_eq!(e.out_len, 16_000);
+        // the song and the picture start at the same moment of the song: sync unchanged
+        assert_eq!((e.audio[0].out_ms, e.audio[0].src_ms), (0, 2_000));
+        assert_eq!((e.video[0].out_ms, e.video[0].t_ms), (0, 2_000));
+        assert_eq!(e.video[1].out_ms, 8_000, "the cut at 10 s lands 2 s earlier in the output");
+        assert_eq!(e.transitions.len(), 1);
+        assert_eq!(e.transitions[0].out_ms, whole.transitions[0].out_ms - 2_000);
+        // the edit, the timeline and the preview plan never move
+        assert_eq!(p.plan().out_len, 20_000);
+        assert_eq!(p.segs, song().segs);
+        // a trim across the transition drops it; the cut plays hard
+        p.set_trim(Some(Trim { in_ms: 10_000 - 40, out_ms: 20_000 }));
+        assert!(p.export_plan().transitions.is_empty());
+    }
+
+    #[test]
+    fn trim_is_clamped_stored_and_optional() {
+        let mut p = song();
+        p.set_trim(Some(Trim { in_ms: 0, out_ms: 99_000 }));
+        assert_eq!(p.trim, None, "the whole song is no trim");
+        p.set_trim(Some(Trim { in_ms: 19_800, out_ms: 19_900 }));
+        let t = p.trim.unwrap();
+        assert!(t.out_ms - t.in_ms >= MIN_TRIM_MS && t.out_ms <= 20_000, "{t:?}");
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap().trim, p.trim);
+        p.set_trim(None);
+        assert!(!serde_json::to_string(&p).unwrap().contains("trim"), "old projects write nothing new");
+        // talk projects never trim
+        let talk = Project { trim: Some(Trim { in_ms: 1_000, out_ms: 2_000 }), ..Default::default() };
+        assert_eq!(talk.export_trim(), None);
     }
 }

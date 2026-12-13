@@ -606,7 +606,7 @@ impl App {
         let (size, codec, dir, shots, out_len, src_dim, st) = {
             let ed = self.ed.as_ref().unwrap();
             let (fw, fh) = engine::frame_size(&ed.project, 0);
-            (ed.project.export.size.clone(), ed.project.export.codec.clone(), ed.project.export.dir.clone(), ed.project.segs.len(), ed.out_len(), (fw, fh), ed.export.clone())
+            (ed.project.export.size.clone(), ed.project.export.codec.clone(), ed.project.export.dir.clone(), ed.project.segs.len(), ed.project.export_trim().map_or(ed.out_len(), |t| (t.out_ms - t.in_ms) as f64), (fw, fh), ed.export.clone())
         };
         section_title(ui, pos2(x, y), "Export");
         y += 22.0;
