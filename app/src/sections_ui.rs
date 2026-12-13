@@ -228,7 +228,7 @@ impl App {
 
     /// Start and end trim (music projects): two handles on the band, the stretch outside shaded.
     /// Dragging snaps to bar lines (and beats in the bars & beats view); one undo step per drag.
-    /// Only the export range changes: the edit, the timeline and the song stay where they are.
+    /// Only the play and export range changes: the edit, the timeline and the song stay where they are.
     fn trim_handles(&mut self, ui: &mut Ui, clip: &egui::Painter, band: Rect, lane_left: f32, lane_right: f32, x_of: &dyn Fn(f64) -> f32) {
         use stagehand_core::project::Trim;
         let (len, trim, pps) = {
@@ -261,7 +261,7 @@ impl App {
             let col = if trim.is_some() || hot { ACCENT } else { alpha(TEXT, 0.55) };
             let bar = Rect::from_min_max(pos2(if which == 0 { x } else { x - 4.0 }, band.top()), pos2(if which == 0 { x + 4.0 } else { x }, band.bottom()));
             clip.rect_filled(bar, 2.0, col);
-            let tip = if which == 0 { "Start trim: export begins here. Drag; snaps to bar lines. Double-click to reset." } else { "End trim: export stops here. Drag; snaps to bar lines. Double-click to reset." };
+            let tip = if which == 0 { "Start trim: play and export begin here. Drag; snaps to bar lines. Double-click to reset." } else { "End trim: play and export stop here. Drag; snaps to bar lines. Double-click to reset." };
             let resp = resp.on_hover_text(tip);
             if resp.double_clicked() {
                 let ed = self.ed.as_mut().unwrap();

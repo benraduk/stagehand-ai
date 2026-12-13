@@ -1103,13 +1103,12 @@ impl App {
         }
         if pressed(Key::Home) {
             if let Some(ed) = &mut self.ed {
-                self.player.seek(ed, 0.0);
+                self.player.to_start(ed);
             }
         }
         if pressed(Key::End) {
             if let Some(ed) = &mut self.ed {
-                let d = ed.duration();
-                self.player.seek(ed, d - 100.0);
+                self.player.to_end(ed);
             }
         }
         if pressed(Key::S) {

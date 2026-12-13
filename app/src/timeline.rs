@@ -495,6 +495,19 @@ impl App {
             self.open_group(g);
         }
 
+        // music projects: dim what the start/end trim cuts off (play and export skip it)
+        if let Some(tr) = self.ed.as_ref().unwrap().project.export_trim() {
+            let shade = alpha(SHADE, 0.55);
+            let (xi, xo) = (x_of(tr.in_ms as f64), x_of(tr.out_ms as f64));
+            let (top, bot) = (prog.top(), all.bottom());
+            if xi > lane_left {
+                clip.rect_filled(Rect::from_min_max(pos2(lane_left, top), pos2(xi.min(lane_right), bot)), 0.0, shade);
+            }
+            if xo < lane_right {
+                clip.rect_filled(Rect::from_min_max(pos2(xo.max(lane_left), top), pos2(lane_right, bot)), 0.0, shade);
+            }
+        }
+
         // playhead
         let px = x_of(playhead);
         if px >= lane_left - 1.0 && px <= lane_right + 1.0 {
