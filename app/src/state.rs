@@ -77,8 +77,15 @@ pub struct Editor {
     pub min_shot_s: f32,
     /// Music projects: auto-cut changes shot every this many bars.
     pub bars_per_shot: f32,
-    /// The song's beats (music projects), for auto-cut and the ruler.
+    /// The song's beats as everything uses them (music projects): the user's tempo grid when the
+    /// project has one, else what the beat tracker found. Kept in step by [`Editor::refresh_beats`].
     pub beats: Option<stagehand_core::beats::Beats>,
+    /// What the beat tracker found on the last sync (`beats.json`), before any user tempo.
+    pub detected_beats: Option<stagehand_core::beats::Beats>,
+    /// The ruler and lanes show bars and beats (bar numbers, beat ticks, downbeats emphasised).
+    pub show_beats: bool,
+    /// The tempo being typed in the top bar.
+    pub editing_bpm: Option<String>,
     /// The song's sections (music projects), from Gemini or fixed by hand.
     pub sections: Option<stagehand_core::sections::Sections>,
     /// Gemini is listening to the song.
@@ -144,6 +151,9 @@ impl Editor {
             min_shot_s: 3.5,
             bars_per_shot: 2.0,
             beats: None,
+            detected_beats: None,
+            show_beats: false,
+            editing_bpm: None,
             sections: None,
             finding_sections: false,
             sec_drag: None,
@@ -213,6 +223,24 @@ impl Editor {
         self.redo.clear();
     }
 
+    /// Re-derive [`Editor::beats`] from the project's tempo (undo and redo included) and the
+    /// detected beats.
+    pub fn refresh_beats(&mut self) {
+        let want = self.project.song_beats(self.detected_beats.clone());
+        if want != self.beats {
+            self.beats = want;
+        }
+    }
+
+    /// Set the song's tempo grid (one undo step). `None` goes back to the detected bar lines.
+    pub fn set_tempo(&mut self, tempo: Option<stagehand_core::beats::Tempo>) {
+        let tempo = tempo.map(|t| t.clamped());
+        if tempo == self.project.tempo {
+            return;
+        }
+        self.commit(|p| p.tempo = tempo);
+    }
+
     fn changed(&mut self) {
         self.project.normalize();
         self.level = self.project.level_ok(self.level);
@@ -223,6 +251,7 @@ impl Editor {
             }
         }
         self.plan = self.project.plan();
+        self.refresh_beats();
         if !self.gesture {
             self.plan_rev += 1;
         }

@@ -130,8 +130,37 @@ impl App {
                 s += step;
             }
             clip.hline(ruler.x_range(), ruler.bottom(), Stroke::new(1.0, LINE));
-            // music projects: bar lines, numbered, when there is room
-            if let Some(b) = &self.ed.as_ref().unwrap().beats {
+            // bars & beats view: every beat ticked, downbeats strong and numbered, faint bar lines
+            // through the edit and the lanes so cuts can be checked against the grid
+            let show_beats = self.ed.as_ref().unwrap().show_beats;
+            if let (true, Some(b)) = (show_beats, &self.ed.as_ref().unwrap().beats) {
+                let beat_px = b.beats_ms.windows(2).next().map_or(0.0, |w| (w[1] - w[0]) as f32 / 1000.0 * pps);
+                let bar_px = b.downbeats_ms.windows(2).next().map_or(beat_px * 4.0, |w| (w[1] - w[0]) as f32 / 1000.0 * pps);
+                let grid_bottom = lane_rects.last().map_or(prog.bottom(), |l| l.bottom());
+                if beat_px >= 4.0 {
+                    for &t in &b.beats_ms {
+                        let x = x_of(t as f64);
+                        if x >= lane_left && x <= lane_right {
+                            clip.vline(x, ruler.bottom() - 7.0..=ruler.bottom(), Stroke::new(1.0, alpha(ACCENT2, 0.55)));
+                            clip.vline(x, ruler.bottom()..=grid_bottom, Stroke::new(1.0, alpha(ACCENT2, 0.06)));
+                        }
+                    }
+                }
+                let every = if bar_px >= 30.0 { 1 } else if bar_px >= 12.0 { 4 } else { 16 };
+                for (k, &d) in b.downbeats_ms.iter().enumerate() {
+                    let x = x_of(d as f64);
+                    if x < lane_left || x > lane_right {
+                        continue;
+                    }
+                    clip.vline(x, ruler.top() + 1.0..=ruler.bottom(), Stroke::new(2.0, ACCENT2));
+                    clip.vline(x, ruler.bottom()..=grid_bottom, Stroke::new(1.0, alpha(ACCENT2, 0.22)));
+                    if k % every == 0 {
+                        let r = Rect::from_min_size(pos2(x + 2.0, ruler.top() + 1.0), vec2(text_w(ui, &format!("{}", k + 1), bold(9.5)) + 6.0, 12.0));
+                        clip.rect_filled(r, r_(3), alpha(PANEL, 0.9));
+                        clip.text(pos2(x + 5.0, ruler.top() + 7.0), Align2::LEFT_CENTER, format!("{}", k + 1), bold(9.5), ACCENT2);
+                    }
+                }
+            } else if let Some(b) = &self.ed.as_ref().unwrap().beats {
                 let bar_px = b.downbeats_ms.windows(2).next().map_or(0.0, |w| (w[1] - w[0]) as f32 / 1000.0 * pps);
                 if bar_px >= 6.0 {
                     for (k, &d) in b.downbeats_ms.iter().enumerate() {
@@ -540,6 +569,28 @@ impl App {
             }
         }
 
+        // music projects: bars & beats view, and putting bar 1 on the playhead
+        if self.ed.as_ref().unwrap().project.has_master() && self.ed.as_ref().unwrap().beats.is_some() {
+            row.left(4.0, 28.0);
+            let on = self.ed.as_ref().unwrap().show_beats;
+            let bw = pill_size(ui, "Bars & beats", true).x;
+            let br = row.left(bw, 28.0);
+            if pill(ui, Id::new("tb_beats"), br, "Bars & beats", on, true, true).on_hover_text("Show bar numbers and beat ticks on the ruler; edges snap to beats").clicked() {
+                let ed = self.ed.as_mut().unwrap();
+                ed.show_beats = !ed.show_beats;
+            }
+            if on {
+                let hw = pill_size(ui, "Bar 1 at playhead", true).x;
+                let hr = row.left(hw, 28.0);
+                if pill(ui, Id::new("tb_bar1"), hr, "Bar 1 at playhead", false, true, true).on_hover_text("Make the playhead the first downbeat (keeps the tempo). ⌘Z undoes.").clicked() {
+                    let ed = self.ed.as_mut().unwrap();
+                    let mut t = ed.project.tempo.unwrap_or_else(|| stagehand_core::beats::Tempo::from_detected(ed.detected_beats.as_ref()));
+                    t.downbeat_ms = ed.t.max(0.0).round() as u64;
+                    ed.set_tempo(Some(t));
+                }
+            }
+        }
+
         // zoom on the right
         let fit = row.right(30.0, 28.0);
         let lane_w = (bar.right() - 14.0 - (bar.left() + GUTTER)).max(50.0);
@@ -783,6 +834,16 @@ fn snap(ed: &crate::state::Editor, t: f64, skip_seg: usize, lane_left: f32) -> f
         }
     };
     consider(ed.t);
+    if let Some(b) = &ed.beats {
+        for &d in &b.downbeats_ms {
+            consider(d as f64);
+        }
+        if ed.show_beats {
+            for &x in &b.beats_ms {
+                consider(x as f64);
+            }
+        }
+    }
     for s in &ed.sents {
         consider(s.t0 as f64);
     }
