@@ -86,6 +86,9 @@ pub struct Editor {
     pub show_beats: bool,
     /// The tempo being typed in the top bar.
     pub editing_bpm: Option<String>,
+    /// A cut picked by its marker on the edit (timeline ms): the inspector's transition is for it
+    /// while the selected shot contains it.
+    pub sel_cut: Option<u64>,
     /// The song's sections (music projects), from Gemini or fixed by hand.
     pub sections: Option<stagehand_core::sections::Sections>,
     /// Gemini is listening to the song.
@@ -154,6 +157,7 @@ impl Editor {
             detected_beats: None,
             show_beats: false,
             editing_bpm: None,
+            sel_cut: None,
             sections: None,
             finding_sections: false,
             sec_drag: None,
@@ -239,6 +243,17 @@ impl Editor {
             return;
         }
         self.commit(|p| p.tempo = tempo);
+    }
+
+    /// The cut the inspector's transition is for: a cut picked by its marker inside the selected
+    /// shot, else the cut at the start of the selected shot.
+    pub fn sel_transition_cut(&self) -> Option<u64> {
+        let s = self.sel_shot()?;
+        let p = &self.project;
+        if let Some(t) = self.sel_cut.filter(|&t| t >= s.start_ms && t < s.end_ms && p.is_cut(t)) {
+            return Some(t);
+        }
+        Some(s.start_ms).filter(|&t| p.is_cut(t))
     }
 
     fn changed(&mut self) {

@@ -280,17 +280,56 @@ impl App {
             }
         }
 
-        // transitions: a faint band over the overlap and a small diamond on the cut
+        // transitions: a faint band over the overlap where one is drawn, and a diamond on every cut
+        // of the picture (music projects with a choice of takes): filled for a cut's own
+        // transition, outlined where it follows the project default. Click a diamond to pick it.
         for x in &self.ed.as_ref().unwrap().plan.transitions {
-            let (xa, xc, xb) = (x_of((x.t_ms - x.before_ms) as f64), x_of(x.t_ms as f64), x_of((x.t_ms + x.after_ms) as f64));
+            let (xa, xb) = (x_of((x.t_ms - x.before_ms) as f64), x_of((x.t_ms + x.after_ms) as f64));
             if xb < lane_left || xa > lane_right {
                 continue;
             }
             let band = Rect::from_min_max(pos2(xa.max(lane_left), prog.bottom() - 7.0), pos2(xb.min(lane_right), prog.bottom() - 3.0));
             clip.rect_filled(band, r_(2), alpha(Color32::WHITE, 0.55));
-            let c = pos2(xc, prog.top() + 7.0);
-            let d = vec![pos2(c.x, c.y - 4.5), pos2(c.x + 4.5, c.y), pos2(c.x, c.y + 4.5), pos2(c.x - 4.5, c.y)];
-            clip.add(egui::Shape::convex_polygon(d, Color32::WHITE, Stroke::new(1.0, BG)));
+        }
+        let mut picked_cut: Option<u64> = None;
+        if self.ed.as_ref().unwrap().project.has_master() && self.ed.as_ref().unwrap().project.angles.len() > 1 {
+            let ed = self.ed.as_ref().unwrap();
+            let p = &ed.project;
+            let sel_cut = ed.sel_transition_cut();
+            for t in p.cuts() {
+                let xc = x_of(t as f64);
+                if xc < lane_left - 6.0 || xc > lane_right + 6.0 {
+                    continue;
+                }
+                let own = p.transition_at(t);
+                let style = p.effective_transition(t);
+                if own.is_none() && style.is_cut() && sel_cut != Some(t) {
+                    continue; // a plain hard cut: nothing to show
+                }
+                let c = pos2(xc, prog.top() + 7.0);
+                let hit = Rect::from_center_size(c, vec2(14.0, 14.0));
+                let resp = ui.interact(hit, Id::new(("tl_cut", t)), Sense::click());
+                let s = if resp.hovered() || sel_cut == Some(t) { 6.0 } else { 4.5 };
+                let d = vec![pos2(c.x, c.y - s), pos2(c.x + s, c.y), pos2(c.x, c.y + s), pos2(c.x - s, c.y)];
+                let col = if sel_cut == Some(t) { ACCENT } else { Color32::WHITE };
+                if own.is_some() {
+                    clip.add(egui::Shape::convex_polygon(d, col, Stroke::new(1.0, BG)));
+                } else {
+                    clip.add(egui::Shape::convex_polygon(d, alpha(BG, 0.85), Stroke::new(1.2, col)));
+                }
+                let name = if style.is_cut() { "hard cut".to_string() } else { format!("{} {} frames", style.kind.name(), stagehand_core::timebase::project_fps(p).nearest_frame(style.dur_ms)) };
+                let tip = if own.is_some() { format!("This cut: {name}. Click to change it.") } else { format!("Project default: {name}. Click to give this cut its own.") };
+                if resp.on_hover_text(tip).clicked() {
+                    picked_cut = Some(t);
+                }
+            }
+        }
+        if let Some(t) = picked_cut {
+            let ed = self.ed.as_mut().unwrap();
+            let lvl = ed.level();
+            ed.sel = ed.project.shot_at(lvl, t).or(ed.sel);
+            ed.sel_cut = Some(t);
+            ed.tab = crate::state::Tab::Edit;
         }
 
         // camera lanes
@@ -417,6 +456,7 @@ impl App {
         };
         clip_text(ui, rect, pos2(gx, prog.center().y), edit_label, bold(12.0), TEXT);
         let choices = self.ed.as_ref().unwrap().choices();
+        let mut open_group: Option<usize> = None;
         for (li, lane) in lane_rects.iter().enumerate() {
             let p = &self.ed.as_ref().unwrap().project;
             let pick = match kinds[li] {
@@ -426,15 +466,33 @@ impl App {
             let look_level = if matches!(kinds[li], LaneKind::Group(_)) { Level::Song } else { level };
             let (badge, col, name) = pick_look(p, look_level, pick);
             let b = Rect::from_min_size(pos2(gx, lane.center().y - 9.0), vec2(20.0, 18.0));
+            let nm = ellipsize(ui, &name, font(12.0), GUTTER - 70.0);
+            let mut name_col = LABEL;
+            if let LaneKind::Group(g) = kinds[li] {
+                // the group's badge and name open it, like double-clicking its card
+                let hit = Rect::from_min_max(pos2(gx - 4.0, lane.top() + 6.0), pos2(gx + 28.0 + text_w(ui, &nm, font(12.0)) + 6.0, lane.bottom() - 6.0));
+                let resp = ui.interact(hit, Id::new(("tl_group_open", g)), Sense::click());
+                if resp.hovered() {
+                    fill(ui, hit, 6, alpha(Color32::WHITE, 0.07));
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    name_col = Color32::WHITE;
+                }
+                if resp.on_hover_text(format!("Open {name} to cut its cameras")).clicked() {
+                    open_group = Some(g);
+                }
+            }
             fill(ui, b, 5, col);
             label(ui, b.center(), Align2::CENTER_CENTER, &badge, bold(11.5), ON_BADGE);
-            let nm = ellipsize(ui, &name, font(12.0), GUTTER - 70.0);
-            label(ui, pos2(gx + 28.0, lane.center().y), Align2::LEFT_CENTER, &nm, font(12.0), LABEL);
+            label(ui, pos2(gx + 28.0, lane.center().y), Align2::LEFT_CENTER, &nm, font(12.0), name_col);
             if let Some(key) = choices.iter().position(|&c| c == pick).filter(|&k| k < 9) {
                 let kh = Rect::from_center_size(pos2(rect.left() + GUTTER - 16.0, lane.center().y), vec2(16.0, 16.0));
                 border(ui, kh, 4, LINE2);
                 label(ui, kh.center(), Align2::CENTER_CENTER, &format!("{}", key + 1), font(10.0), MUTED);
             }
+        }
+
+        if let Some(g) = open_group {
+            self.open_group(g);
         }
 
         // playhead

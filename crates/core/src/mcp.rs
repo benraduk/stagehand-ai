@@ -659,7 +659,7 @@ fn tool_get_edit(args: &Value) -> Result<Value, String> {
     }
     let tr = crate::transitions::summary(p);
     if !tr.is_empty() {
-        s.push_str("\nTransitions (into the shot starting then; other cuts are hard cuts):\n");
+        s.push_str("\nTransitions (into the shot starting then; (own) is set on that cut, the rest follow the default; other cuts are hard cuts):\n");
         for l in tr {
             s.push_str(&format!("  {l}\n"));
         }
@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(applied.default_transition.map(|d| (d.kind.name(), d.dur_ms)), Some(("fadeblack", 160)), "the default travels too");
         store::save_project(&dir, &applied).unwrap();
         let t = text(call_tool("get_edit", &q));
-        assert!(t.contains("default  fadeblack  4 frames") && t.contains("0:04.5  fade  8 frames") && t.contains("0:08.5  wipeleft  12 frames"), "{t}");
+        assert!(t.contains("default  fadeblack  4 frames") && t.contains("0:04.5  fade  8 frames  (own)") && t.contains("0:08.5  wipeleft  12 frames  (own)"), "{t}");
         // a transition on a switch that is not a cut is reported, and bad kinds are refused
         let r = call_tool("set_edit", &json!({"project": dir, "switches":[{"at_s":0,"angle":"A","transition":{"kind":"fade"}},{"bar":3,"angle":"B"},{"bar":5,"angle":"A"}]}));
         assert!(text(r).contains("no transition there"));
