@@ -292,7 +292,10 @@ pub fn summary(p: &Project) -> Vec<String> {
     for t in p.cuts() {
         let style = p.effective_transition(t);
         match plan.transitions.iter().find(|x| x.t_ms == t) {
-            Some(x) => out.push(format!("{}  {}  {} frames", ts(t), x.kind.name(), x.frames)),
+            Some(x) => {
+                let own = if p.transition_at(t).is_some() { "  (own)" } else { "" };
+                out.push(format!("{}  {}  {} frames{own}", ts(t), x.kind.name(), x.frames))
+            }
             None if !style.is_cut() => out.push(format!("{}  cut (wanted {}: not enough footage either side)", ts(t), style.kind.name())),
             None => {}
         }
@@ -317,6 +320,36 @@ mod tests {
 
     fn take(offset: i64, dur: u64) -> Angle {
         Angle { duration_ms: dur, offset_ms: offset, fps: 25.0, sync_status: SyncStatus::Confident, has_audio: true, ..Default::default() }
+    }
+
+    #[test]
+    fn per_cut_override_beats_the_default_persists_and_clears() {
+        let mut p = song();
+        p.assign(15_000, 20_000, 0); // a second cut at 15 s
+        assert_eq!(p.cuts(), vec![10_000, 15_000]);
+        let fade = TransitionStyle { kind: TransitionKind::Fade, dur_ms: 320 };
+        let wipe = TransitionStyle { kind: TransitionKind::Wipeleft, dur_ms: 480 };
+        p.set_default_transition(Some(fade));
+        assert!(p.set_transition(15_000, Some(wipe)));
+        // changing the default never touches the cut's own transition
+        p.set_default_transition(Some(TransitionStyle { kind: TransitionKind::Fadeblack, dur_ms: 160 }));
+        assert_eq!(p.effective_transition(15_000), wipe);
+        assert_eq!(p.effective_transition(10_000).kind, TransitionKind::Fadeblack);
+        let plan = p.plan();
+        let kinds: Vec<_> = plan.transitions.iter().map(|x| x.kind).collect();
+        assert_eq!(kinds, vec![TransitionKind::Fadeblack, TransitionKind::Wipeleft], "each cut draws its own");
+        // saved and loaded with the project
+        let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.transitions, p.transitions);
+        assert_eq!(back.default_transition, p.default_transition);
+        // clearing goes back to the default, also when there is no default at all
+        assert!(p.set_transition(15_000, None));
+        assert_eq!(p.effective_transition(15_000).kind, TransitionKind::Fadeblack);
+        p.set_default_transition(None);
+        assert!(p.set_transition(15_000, Some(wipe)));
+        assert!(p.set_transition(15_000, None));
+        assert!(p.effective_transition(15_000).is_cut());
+        assert!(p.transitions.is_empty());
     }
 
     /// A 20 s song at 25 fps (40 ms frames), two takes covering all of it, a cut at 10 s.

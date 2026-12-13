@@ -264,17 +264,20 @@ impl App {
         let (cut, fps, def, here, drawn) = {
             let ed = self.ed.as_ref().unwrap();
             let p = &ed.project;
-            let cut = ed.sel_shot().map(|s| s.start_ms).filter(|&t| p.is_cut(t));
+            let cut = ed.sel_transition_cut();
             let drawn = cut.and_then(|t| ed.plan.transitions.iter().find(|x| x.t_ms == t).copied());
             (cut, timebase::project_fps(p), p.default_transition, cut.map(|t| p.effective_transition(t)), drawn)
         };
         if let (Some(t), Some(cur)) = (cut, here) {
             y += 6.0;
-            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Transition in", bold(12.0), LABEL);
+            let has_override = self.ed.as_ref().unwrap().project.transition_at(t).is_some();
+            let title = format!("This cut · {}", fmt(t as f64, true));
+            label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &title, bold(12.0), LABEL);
+            let tag = if has_override { "its own" } else { "project default" };
+            label(ui, pos2(x + w, y + 8.0), Align2::RIGHT_CENTER, tag, font(11.5), if has_override { ACCENT2 } else { MUTED });
             y += 22.0;
             let (ny, pick) = transition_picker(ui, x, y, w, "tr_cut", cur, fps);
             y = ny;
-            let has_override = self.ed.as_ref().unwrap().project.transition_at(t).is_some();
             let note = match (drawn, cur.is_cut()) {
                 (Some(d), _) => format!("{} frames, centred on the cut. The song and the cut stay where they are.", d.frames),
                 (None, false) => "Not enough footage either side: this plays as a hard cut.".to_string(),
@@ -284,7 +287,7 @@ impl App {
                 label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(11.5), MUTED);
                 y += 16.0;
             }
-            if has_override && def.is_some() {
+            if has_override {
                 let rw = pill_size(ui, "Use the default", true).x;
                 if pill(ui, Id::new("tr_reset"), Rect::from_min_size(pos2(x, y + 2.0), vec2(rw, 26.0)), "Use the default", false, true, true).clicked() {
                     self.ed.as_mut().unwrap().commit(|p| {
@@ -299,15 +302,27 @@ impl App {
                 });
             }
         }
+        if cut.is_none() {
+            y += 6.0;
+            let hint = if self.ed.as_ref().unwrap().sel_shot().is_some() {
+                "No cut leads into this shot on the final picture (it is the first shot, or its group is off screen there). Select another shot, or click a ◆ on the edit, to give that cut its own transition."
+            } else {
+                "Select a shot, or click a ◆ on the edit, to give that cut its own transition."
+            };
+            for l in wrap_lines(ui, hint, font(11.5), w, 4) {
+                label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, &l, font(11.5), MUTED);
+                y += 16.0;
+            }
+        }
         y += 8.0;
-        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Every other cut", bold(12.0), LABEL);
+        label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, "Project default", bold(12.0), LABEL);
         y += 22.0;
         let (ny, pick) = transition_picker(ui, x, y, w, "tr_default", def.unwrap_or_default(), fps);
         y = ny;
         if let Some(st) = pick {
             self.ed.as_mut().unwrap().commit(|p| p.set_default_transition(Some(st)));
         }
-        let hint = "Auto-cut and the AI cut use this for their cuts.";
+        let hint = "For every cut without its own. Auto-cut and the AI cut use it too.";
         label(ui, pos2(x, y + 8.0), Align2::LEFT_CENTER, hint, font(11.5), MUTED);
         y + 18.0
     }
