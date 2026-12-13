@@ -246,6 +246,36 @@ impl Trim {
     }
 }
 
+/// The stretch of the output the preview plays (output ms): the trim when one is set, else all
+/// of it. Scrubbing may go outside; play always starts inside and stops (or loops) at `end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+impl PlayRange {
+    /// Where play begins with the playhead at `at`: right there when it is inside the range and
+    /// more than `end_slack` before its end, otherwise back at the start.
+    pub fn play_from(&self, at: u64, end_slack: u64) -> u64 {
+        if at < self.start || at + end_slack >= self.end {
+            self.start
+        } else {
+            at
+        }
+    }
+
+    /// Playback at `now` has reached the end (within `end_slack`).
+    pub fn ended(&self, now: u64, end_slack: u64) -> bool {
+        now + end_slack >= self.end
+    }
+
+    /// While playing, a playhead more than `slack` before the start is pulled back to it.
+    pub fn before_start(&self, now: u64, slack: u64) -> bool {
+        now + slack < self.start
+    }
+}
+
 /// `PlanSeg::angle` of an audio piece that comes from the master track rather than a camera.
 pub const MASTER: usize = usize::MAX;
 
@@ -748,6 +778,15 @@ impl Project {
         self.trim = trim.map(|t| t.clamped(len)).filter(|t| !t.is_whole(len));
     }
 
+    /// What the preview plays of an output `out_len` long: the trim, else everything. Same output
+    /// ms as export cuts at, so the preview starts and stops exactly where the export will.
+    pub fn preview_range(&self, out_len: u64) -> PlayRange {
+        match self.export_trim() {
+            Some(t) if t.in_ms < out_len => PlayRange { start: t.in_ms, end: t.out_ms.min(out_len) },
+            _ => PlayRange { start: 0, end: out_len },
+        }
+    }
+
     /// What export renders: [`Project::plan`] cut to the trim. Picture and song are cut at the
     /// same output ms, so sync is exactly the untrimmed plan's, shifted to start at 0.
     pub fn export_plan(&self) -> Plan {
@@ -1077,6 +1116,44 @@ mod trim_tests {
         // a trim across the transition drops it; the cut plays hard
         p.set_trim(Some(Trim { in_ms: 10_000 - 40, out_ms: 20_000 }));
         assert!(p.export_plan().transitions.is_empty());
+    }
+
+    #[test]
+    fn preview_follows_the_trim() {
+        let mut p = song();
+        let len = p.plan().out_len;
+        // no trim: the whole edit, as before
+        let r = p.preview_range(len);
+        assert_eq!(r, PlayRange { start: 0, end: 20_000 });
+        assert_eq!(r.play_from(5_000, 80), 5_000);
+        assert_eq!(r.play_from(19_950, 80), 0, "at the end, play restarts from 0");
+        p.set_trim(Some(Trim { in_ms: 2_000, out_ms: 18_000 }));
+        let r = p.preview_range(len);
+        assert_eq!(r, PlayRange { start: 2_000, end: 18_000 });
+        // play starts at the trim's in point from outside the range or at its end, else in place
+        assert_eq!(r.play_from(0, 80), 2_000);
+        assert_eq!(r.play_from(1_999, 80), 2_000);
+        assert_eq!(r.play_from(2_000, 80), 2_000);
+        assert_eq!(r.play_from(9_000, 80), 9_000);
+        assert_eq!(r.play_from(17_950, 80), 2_000, "at the end trim: restart");
+        assert_eq!(r.play_from(19_000, 80), 2_000, "scrubbed past the end: restart");
+        // stop (or loop) at the out point, not at the song's end
+        assert!(!r.ended(17_900, 40));
+        assert!(r.ended(17_960, 40));
+        assert!(r.ended(19_000, 40));
+        // pulled back to the start only when clearly before it
+        assert!(r.before_start(1_000, 100));
+        assert!(!r.before_start(1_950, 100));
+        assert!(!r.before_start(2_000, 100));
+        // the same ms the export cuts at: preview and export start on the same frame of the song
+        let e = p.export_plan();
+        assert_eq!(r.end - r.start, e.out_len);
+        assert_eq!(e.audio[0].src_ms, r.start);
+        // a plan shorter than the trim clamps; talk projects never trim
+        assert_eq!(p.preview_range(10_000), PlayRange { start: 2_000, end: 10_000 });
+        assert_eq!(p.preview_range(1_000), PlayRange { start: 0, end: 1_000 });
+        let talk = Project { trim: Some(Trim { in_ms: 1_000, out_ms: 2_000 }), ..Default::default() };
+        assert_eq!(talk.preview_range(5_000), PlayRange { start: 0, end: 5_000 });
     }
 
     #[test]

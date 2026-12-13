@@ -186,6 +186,11 @@ impl Editor {
         self.plan.out_len as f64
     }
 
+    /// What play covers (output ms): the start/end trim in music projects, else the whole edit.
+    pub fn play_range(&self) -> stagehand_core::project::PlayRange {
+        self.project.preview_range(self.plan.out_len)
+    }
+
     pub fn sel_seg(&self) -> Option<stagehand_core::project::Seg> {
         self.sel.and_then(|i| self.project.segs.get(i).copied())
     }

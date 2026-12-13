@@ -53,9 +53,11 @@ impl PlayerView {
         if !self.has_plan {
             return;
         }
-        let out = ed.plan.t_to_out(ed.t as u64) as f64;
-        if out >= ed.out_len() - 80.0 {
-            self.seek(ed, 0.0);
+        // start inside the trim: from the playhead, or from the start trim when outside it / at its end
+        let out = ed.plan.t_to_out(ed.t as u64);
+        let from = ed.play_range().play_from(out, 80);
+        if from != out {
+            self.seek_out(ed, from);
         }
         self.native.play();
     }
@@ -76,6 +78,24 @@ impl PlayerView {
             self.native.seek(ed.plan.t_to_out(t as u64) as f64);
             self.seeks = 90;
         }
+    }
+
+    /// Move the playhead to output time `out` (ms). Picture and song seek together.
+    pub fn seek_out(&mut self, ed: &mut Editor, out: u64) {
+        let t = ed.plan.out_to_t(out) as f64;
+        self.seek(ed, t);
+    }
+
+    /// Back to where play starts: the start trim, or 0 without one (Home).
+    pub fn to_start(&mut self, ed: &mut Editor) {
+        let r = ed.play_range();
+        self.seek_out(ed, r.start);
+    }
+
+    /// Just before where play stops: the end trim, or the end of the edit (End).
+    pub fn to_end(&mut self, ed: &mut Editor) {
+        let r = ed.play_range();
+        self.seek_out(ed, r.end.saturating_sub(100).max(r.start));
     }
 
     /// Hand the player the current edit if it changed. Call once per frame.
@@ -149,15 +169,26 @@ impl PlayerView {
         let playing = self.native.playing();
         let out = self.native.time();
         if playing {
-            if out >= ed.out_len() - 40.0 {
+            // play stays inside the trim: stop or loop at its end, never run before its start
+            let r = ed.play_range();
+            let now = out.max(0.0) as u64;
+            let mut at = now;
+            if r.ended(now, 40) {
                 if ed.looping {
-                    self.native.seek(0.0);
+                    at = r.start;
+                    self.native.seek(r.start as f64);
                 } else {
                     self.native.pause();
-                    self.native.seek(ed.out_len());
+                    at = r.end;
+                    self.native.seek(r.end as f64);
                 }
+                self.seeks = 90;
+            } else if r.before_start(now, 100) {
+                at = r.start;
+                self.native.seek(r.start as f64);
+                self.seeks = 90;
             }
-            ed.t = ed.plan.out_to_t(out.max(0.0) as u64) as f64;
+            ed.t = ed.plan.out_to_t(at) as f64;
         }
         let moved = size_px != self.last_size;
         let want = playing || moved || self.seeks > 0 || self.tex.is_none();
