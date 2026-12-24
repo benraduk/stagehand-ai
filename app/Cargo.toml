@@ -11,7 +11,7 @@ cc = "1"
 [dependencies]
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu"] }
 rfd = "0.17"
-muda = { version = "0.21.2", default-features = false }
+muda = { version = "0.22.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
