@@ -40,6 +40,22 @@ offered.
 
 ---
 
+## Symphonia (audio decoding)
+
+- **Component(s)**: `symphonia` 0.6 and its `symphonia-*` crates, unmodified, statically linked
+- **Used by**: decoding the song and the takes' sound, in the app, the CLI and the MCP server
+- **License**: **MPL-2.0**
+- **Corresponding source**: the exact versions in `Cargo.lock`, available at <https://crates.io/crates/symphonia> and <https://github.com/pdeljanov/Symphonia>
+
+## Fonts (embedded by egui)
+
+The `epaint_default_fonts` crate embeds these in the app, unmodified, as fallbacks for the system font:
+
+- **Ubuntu Light**: Ubuntu Font Licence 1.0 ([text](third_party/licenses/Ubuntu-UFL.txt))
+- **Noto Emoji**: SIL Open Font License 1.1 ([text](third_party/licenses/NotoEmoji-OFL.txt))
+- **Hack**: MIT and Bitstream Vera License ([text](third_party/licenses/Hack.txt))
+- **emoji-icon-font**: MIT, Copyright (c) 2014 John Slegers ([text](third_party/licenses/emoji-icon-font-MIT.txt))
+
 ## User interface and platform crates
 
 - **egui / eframe**: **MIT OR Apache-2.0**. The immediate-mode GUI the app is built with. <https://github.com/emilk/egui>
@@ -49,10 +65,10 @@ offered.
 - **rfd**: **MIT**. Native file dialogs. <https://github.com/PolyMeilex/rfd>
 - **rustfft**: **MIT OR Apache-2.0**. The FFT behind camera sync. <https://github.com/ejmahler/RustFFT>
 - **image**: **MIT OR Apache-2.0**. Image decoding and stills. <https://github.com/image-rs/image>
-- **ureq**: **MIT OR Apache-2.0**. The small HTTP client used for the model download and update check. <https://github.com/algesten/ureq>
+- **ureq**: **MIT OR Apache-2.0**. The small HTTP client used for the model download and the Gemini requests. <https://github.com/algesten/ureq>
 - **serde / serde_json**: **MIT OR Apache-2.0**. Project files and the MCP protocol messages. <https://serde.rs>
 
-Their own dependencies are licensed under permissive terms (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, Unlicense, CDLA-Permissive-2.0) or, for a few crates, the file-level Mozilla Public License 2.0. Each crate's license file ships in its published source on crates.io, and the repository's `Cargo.lock` pins the exact versions.
+Their own dependencies are licensed under permissive terms (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, Unlicense, BSL-1.0, CDLA-Permissive-2.0) or, for a few crates, the file-level Mozilla Public License 2.0. Each crate's license file ships in its published source on crates.io, and the repository's `Cargo.lock` pins the exact versions.
 
 ## Operating-system frameworks
 
@@ -60,7 +76,7 @@ AVFoundation, VideoToolbox, Core Image, CoreMedia and ImageIO (macOS) are system
 
 ## Assets created for EditAI (used by Stagehand)
 
-The application icon and the interface artwork were created for this project and are covered by the MIT License. No third-party artwork, fonts or audio samples are bundled.
+The application icon and the interface artwork were created for this project and are covered by the MIT License. No third-party artwork or audio samples are bundled; the embedded fonts are listed above.
 
 ---
 

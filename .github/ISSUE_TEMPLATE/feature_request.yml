@@ -1,0 +1,15 @@
+name: Feature request
+description: Suggest something that would make cutting music videos better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Stagehand to do?
+      description: The README roadmap lists what is already planned.
