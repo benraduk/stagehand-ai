@@ -29,7 +29,8 @@ jobs:
 
   app-macos:
     name: App build + core tests (macOS)
-    runs-on: macos-latest
+    # Intel: GitHub's arm64 Mac runners are short of capacity and jobs are cancelled without starting.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
