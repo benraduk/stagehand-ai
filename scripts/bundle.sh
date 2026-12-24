@@ -12,6 +12,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/stagehand "$APP/Contents/MacOS/Stagehand"
 cp target/release/stagehand-mcp "$APP/Contents/MacOS/stagehand-mcp"
 
+# Licences and notices travel with every copy of the app
+mkdir -p "$APP/Contents/Resources/licenses/third_party"
+cp LICENSE NOTICE THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/licenses/"
+cp -R third_party/. "$APP/Contents/Resources/licenses/third_party/"
+
 # icon.icns from the 1024px master (see scripts/make-icon.swift)
 ICONSET="$(mktemp -d)/Stagehand.iconset"
 mkdir -p "$ICONSET"

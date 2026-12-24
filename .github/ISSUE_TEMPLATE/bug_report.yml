@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in Stagehand is broken or wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Stagehand version or commit
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer and OS version
+      placeholder: MacBook Pro M3, macOS 15.2
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Media details, for sync, preview or export problems
+      description: Number of takes, codec, resolution, frame rate and audio format. Please don't attach footage or music you can't share publicly.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or screenshots
+      description: For sync problems, `stagehand-cli info --json` helps. Remove file paths and API keys first.

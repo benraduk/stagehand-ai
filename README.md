@@ -3,8 +3,9 @@
 A local, AI-directed multicam editor for music videos: sync every performance take to the
 mastered song, let an AI director plan the cut from your brief, fix it by hand, render on your Mac.
 
-Status: early alpha, macOS only. Phases 1 to 3 of the [roadmap](#roadmap) are built (sync, cutting,
-camera groups) and Phase 4 (AI cut decisions) is in progress. See
+Status: early alpha, macOS only. Phases 1 to 5 of the [roadmap](#roadmap) are built (sync, cutting,
+camera groups, AI cut decisions, transitions). There is no packaged download yet, so you build it
+from source. See
 [docs/technical-plan.md](docs/technical-plan.md) for the full plan.
 
 ## Built on EditAI, with thanks
@@ -46,7 +47,11 @@ and the picture must never drift from it.
 | Camera groups | Nested multicam: group cameras (say, one per band member), cut inside each group and between groups. Inner cuts keep running off screen. Claude tools included (`set_groups`). | #16, #17 |
 | Song sections with Gemini | Gemini hears the song (audio only, with your own key) and names its sections in the genre's own words (verse, drop, breakdown...), snapped to bars. CLI `sections` and MCP `find_sections`. | #18 |
 | Sections in the editor | Sections shown as a band on the ruler, a key settings screen, and auto-cut that changes pace by section. | #19 |
-| Keys in `.env` or Keychain | API keys come from the environment, a git-ignored `.env`, or the macOS Keychain. Nothing else leaves your Mac. | #18, #19 |
+| Keys in `.env` or Keychain | API keys come from the environment, a git-ignored `.env`, or the macOS Keychain. [What leaves your Mac](docs/agents.md#privacy). | #18, #19 |
+| AI cut | Gemini plans a full cut from the song's bars, sections, camera groups and your notes. Text only: no audio, no footage. | #21 |
+| Transitions | Dissolve, dip to black or white, and wipes, per cut or as the project default, the same in preview and export. | #24, #25, #26, #29 |
+| Tempo and bars | Editable BPM, time signature and bar 1, with a bars and beats view. | #27 |
+| Song waveform and trims | The song's waveform in the sections row, and start and end trims that set the export range. | #28 |
 
 ## Roadmap
 
@@ -56,8 +61,8 @@ and the picture must never drift from it.
 | 2 | Basic cuts between angles, exported to one video | Done |
 | 3 | Camera groups (nested multicam) | Done |
 | 4 | Song sections and section-aware auto-cut | Done |
-| 4 | **AI cut pass**: an LLM proposes a full cut from the song's sections, camera groups and angle notes; agent docs for Claude and ChatGPT | In progress |
-| 5 | **Transitions** between cuts: fades, dips, wipes, slides and zooms modelled on ffmpeg `xfade`, the same in preview and export | Planned |
+| 4 | **AI cut pass**: an LLM proposes a full cut from the song's sections, camera groups and angle notes; agent docs for Claude and ChatGPT | Done |
+| 5 | **Transitions** between cuts: fades, dips and wipes modelled on ffmpeg `xfade`, the same in preview and export | Done |
 | 6 | **Text and animated overlays** in the style of [HyperFrames](https://github.com/heygen-com/hyperframes) | Planned |
 | 7 | **B-roll** cut-ins above the multicam clip that never move the cameras or break sync with the song | Planned |
 | Later | In-app AI chat with your own API keys (bring your own key) | Planned |
@@ -100,6 +105,12 @@ stretches of the song the take really covers. Full numbers go to `sync.json` in 
 - [Reuse map](docs/research/reuse-map.md): licences and what we take from each donor repository
 - [EditAI upstream README](docs/editai/README.md): what the base app does today
 - [Sync spike](spikes/editai-sync/RESULTS.md): EditAI's sync on music takes
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md). Please report security problems [privately](SECURITY.md).
+Changes are listed in the [changelog](CHANGELOG.md).
 
 ## Licence
 

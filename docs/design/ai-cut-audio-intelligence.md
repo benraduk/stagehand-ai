@@ -1,6 +1,6 @@
 # AI cut: audio intelligence
 
-Status: design proposal, 12 Dec 2026. For review by Ben and Vessel. Docs only: nothing here is
+Status: design proposal, 12 Dec 2026. Docs only: nothing here is
 built yet. Decisions marked **(decided)** were agreed with Ben on 12 Dec 2026, including his answers
 to the former open questions (see [§12](#12-decisions-on-the-open-questions-12-dec-2026));
 everything else is a proposal.
@@ -349,8 +349,7 @@ Adjusted from the agreed draft: the optimiser moves ahead of lyrics, because it 
 with grid + elements + stems, and it fixes the timeline format before lyrics and singers add
 columns to it.
 
-Phases are labelled **ACI.1 to ACI.6**, matching the Unisoul sprint "Phase 4 follow-on: AI cut
-audio intelligence". They follow the project's existing Phase 4 (sections pass, PR #19; AI cut,
+Phases are labelled **ACI.1 to ACI.6**. They follow the project's existing Phase 4 (sections pass, PR #19; AI cut,
 PR #21) and are separate from the project's Phase 1 to 7 in
 [technical-plan.md §10](../technical-plan.md#10-roadmap).
 
@@ -379,7 +378,7 @@ anonymous (S1, S2). Mapping S1 → a camera group needs either local lip-sync ma
 (mouth movement vs vocal-stem envelope per singer's angles) or a one-click "this is Anna" label per
 singer in the UI.
 
-**Test plan on Ben's "Monsters" project:**
+**Test plan on a real multicam project:**
 
 1. The user (Ben) provides ground truth: for each bar, which singer(s) sing (spreadsheet or ruler
    labels).

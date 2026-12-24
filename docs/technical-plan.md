@@ -1,7 +1,6 @@
 # Stagehand AI: technical plan
 
-Status: proposal, 11 Dec 2026. Built on the discovery note in Unisoul (record
-`b27ce90d-7575-45ce-a203-487510d73166`) and on source-level checks recorded in
+Status: proposal, 11 Dec 2026. Built on an internal discovery note and on source-level checks recorded in
 [research/editai-audit.md](research/editai-audit.md) and [research/reuse-map.md](research/reuse-map.md).
 
 ## 1. What we are building
